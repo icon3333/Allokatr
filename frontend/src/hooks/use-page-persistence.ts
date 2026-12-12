@@ -1,13 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
+import { invalidateApiCache } from "@/lib/api-cache";
+
+// Targets and capital live in separate hooks. Both must reach Flask before
+// another screen can capture a review, clone a portfolio or switch accounts.
+const planSaves = new Set<() => Promise<boolean>>();
+
+export function flushPlanChanges() {
+  if (!planSaves.size) return null;
+  return Promise.all(Array.from(planSaves, (flush) => flush())).then((results) => results.every(Boolean));
+}
 
 interface PagePersistence<T> {
   /** Merge a partial into the accumulated state and schedule a debounced POST. */
   persistState: (partial: Partial<T>) => void;
   /** Seed the accumulated state from server-loaded values without triggering a POST. */
   hydrate: (initial: Partial<T>) => void;
-  /** True while a debounced POST is in flight. */
+  /** Includes edits still waiting for the debounce timer. */
   isSaving: boolean;
+  saveFailed: boolean;
+  retry: () => void;
 }
 
 /**
@@ -30,60 +42,87 @@ interface PagePersistence<T> {
 export function usePagePersistence<T extends object>(
   page: string,
 ): PagePersistence<T> {
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const running = useRef<Promise<boolean> | null>(null);
+  const isPlan = page === "builder" || page === "plan";
   const stateRef = useRef<Partial<T>>({});
   const editedKeysRef = useRef<Set<string>>(new Set());
   const [isSaving, setIsSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+
+  const flush = useCallback(function flush(): Promise<boolean> {
+    clearTimeout(timer.current);
+    if (running.current) return running.current;
+    if (!editedKeysRef.current.size) return Promise.resolve(true);
+    const write = async () => {
+      try {
+        while (editedKeysRef.current.size) {
+          const fresh = await apiFetch<Record<string, unknown>>(
+            `/state?page=${encodeURIComponent(page)}`, { noStore: true }
+          );
+          const payload: Record<string, unknown> = { ...stateRef.current, ...fresh };
+          const edits = editedKeysRef.current;
+          for (const key of edits) {
+            payload[key] = (stateRef.current as Record<string, unknown>)[key];
+          }
+          editedKeysRef.current = new Set();
+          try {
+            await apiFetch("/state", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ...payload, page }),
+            });
+          } catch (error) {
+            for (const key of edits) editedKeysRef.current.add(key);
+            throw error;
+          }
+          if (page === "builder") void invalidateApiCache("/simulator/portfolio-data");
+        }
+        planSaves.delete(flush);
+        setSaveFailed(false);
+        return true;
+      } catch {
+        setSaveFailed(true);
+        return false;
+      } finally {
+        running.current = null;
+        setIsSaving(false);
+      }
+    };
+    setIsSaving(true);
+    running.current = write();
+    return running.current;
+  }, [page]);
 
   useEffect(() => {
+    function warn(event: BeforeUnloadEvent) {
+      if (planSaves.has(flush)) event.preventDefault();
+    }
+    if (isPlan) window.addEventListener("beforeunload", warn);
     return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      window.removeEventListener("beforeunload", warn);
+      clearTimeout(timer.current);
+      // History navigation can bypass Next's Link.onNavigate.
+      if (planSaves.has(flush)) void flush().finally(() => planSaves.delete(flush));
     };
-  }, []);
+  }, [flush, isPlan]);
 
   const persistState = useCallback(
     (partial: Partial<T>) => {
       stateRef.current = { ...stateRef.current, ...partial };
       for (const key of Object.keys(partial)) editedKeysRef.current.add(key);
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(async () => {
-        setIsSaving(true);
-        try {
-          let payload: Record<string, unknown> = { ...stateRef.current };
-          try {
-            const fresh = await apiFetch<Record<string, unknown>>(
-              `/state?page=${encodeURIComponent(page)}`,
-              { noStore: true },
-            );
-            payload = { ...payload, ...fresh };
-            for (const key of editedKeysRef.current) {
-              payload[key] = (stateRef.current as Record<string, unknown>)[key];
-            }
-            stateRef.current = payload as Partial<T>;
-          } catch {
-            // Server unreachable for the read — post the local buffer as-is.
-          }
-          await apiFetch("/state", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              page,
-              ...payload,
-            }),
-          });
-        } catch {
-          // Silently fail
-        } finally {
-          setIsSaving(false);
-        }
-      }, 500);
+      clearTimeout(timer.current);
+      setIsSaving(true);
+      setSaveFailed(false);
+      if (isPlan) planSaves.add(flush);
+      if (!running.current) timer.current = setTimeout(flush, 500);
     },
-    [page],
+    [flush, isPlan],
   );
 
   const hydrate = useCallback((initial: Partial<T>) => {
-    stateRef.current = { ...stateRef.current, ...initial };
+    if (!editedKeysRef.current.size && !running.current) stateRef.current = { ...stateRef.current, ...initial };
   }, []);
 
-  return { persistState, hydrate, isSaving };
+  return { persistState, hydrate, isSaving, saveFailed, retry: flush };
 }

@@ -8,6 +8,7 @@ import {
   DropdownMenuContent,
 } from "@/components/ui/dropdown-menu";
 import { apiFetch, ApiError } from "@/lib/api";
+import { flushPlanChanges } from "@/hooks/use-page-persistence";
 import { cn } from "@/lib/utils";
 import type { PortfolioOption } from "@/types/performance";
 
@@ -277,7 +278,9 @@ function PortfolioPickerInner() {
         <div className="border-t border-rule">
           <button
             type="button"
-            onClick={() => router.push("/enrich?addPortfolio=1")}
+            onClick={async () => {
+              if (await flushPlanChanges() !== false) router.push("/enrich?addPortfolio=1");
+            }}
             className="w-full px-3 py-2 text-left font-mono text-chrome uppercase tracking-[0.12em] text-cyan hover:bg-bg-2 transition-colors duration-[80ms]"
           >
             + NEW PORTFOLIO ↗

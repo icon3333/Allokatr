@@ -27,7 +27,7 @@ const NUMBER = new Intl.NumberFormat("en-IE", { maximumFractionDigits: 4 });
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="border border-rule bg-bg-1" aria-labelledby={`section-${title.replaceAll(" ", "-")}`}>
-      <h2 id={`section-${title.replaceAll(" ", "-")}`} className="border-b border-rule px-4 py-2 font-mono text-chrome uppercase tracking-[0.1em] text-ink-2">
+      <h2 id={`section-${title.replaceAll(" ", "-")}`} className="scroll-mt-44 border-b border-rule px-4 py-2 font-mono text-chrome uppercase tracking-[0.1em] text-ink-2">
         {title}
       </h2>
       <div className="p-4">{children}</div>
@@ -37,7 +37,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 function Stat({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <div className="border-l border-rule pl-3">
+    <div className="border-l border-rule pl-3 [overflow-wrap:anywhere]">
       <dt className="font-mono text-micro uppercase tracking-[0.08em] text-ink-2">{label}</dt>
       <dd className="mt-1 font-mono text-data text-ink">{value}</dd>
     </div>
@@ -145,6 +145,7 @@ function ActionCard({
           {decisions.map((decision) => (
             <Button
               id={action.decision === "undecided" && decision === "accepted" ? `review-action-${index}` : undefined}
+              className="scroll-mt-64"
               key={decision}
               type="button"
               size="sm"
@@ -275,6 +276,8 @@ function ReviewWorkspace({
   const comparison = payload.comparison;
   const receipt = payload.snapshot.receipt;
   const readiness = payload.snapshot.readiness;
+  const next = grouped.actions.findIndex((action) => action.decision === "undecided");
+  const pendingContribution = payload.inputs.mode !== "existing-only" && contribution !== String(payload.inputs.contribution);
 
   return (
     <div className="space-y-5">
@@ -282,22 +285,38 @@ function ReviewWorkspace({
         <Alert><AlertDescription>This review was completed on {review.completed_at ?? payload.completed_at}. It is read-only.</AlertDescription></Alert>
       )}
 
+      {!readOnly && <div className="flex flex-wrap gap-4 text-sm">
+        {blocked ? <a className="underline" href="#section-Import-and-readiness">Check blockers before completing</a>
+          : next >= 0 ? <a className="underline" href={`#review-action-${next}`}>Next undecided action ({grouped.decisions.undecided} left)</a>
+          : <a className="underline" href="#section-Cash-reconciliation">Check remaining cash and complete</a>}
+        <a className="underline" href="#section-Capital-decision">Check capital</a>
+        {blocked && <Link className="underline" href="/enrich">Correct holdings, then start a new draft</Link>}
+      </div>}
       <Section title="Import and readiness">
         <div className="grid gap-4 md:grid-cols-2">
           <div>
             <h3 className="font-semibold">Import receipt</h3>
             {receipt ? (
               <>
+                <p className="mt-2 text-sm [overflow-wrap:anywhere]">{String(receipt.filename ?? "CSV import")}</p>
                 <dl className="mt-2 grid grid-cols-2 gap-3">
-                  {Object.entries({ ...receipt, ...receipt.counts as Record<string, number> })
-                    .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value))
+                  {Object.entries(receipt.counts as Record<string, number> ?? {})
                     .map(([key, value]) => (
                       <Stat key={key} label={key.replaceAll("_", " ")} value={String(value)} />
                     ))}
                 </dl>
+                {receipt.price_stage_failed === true && <p className="mt-2 text-sm">Holdings saved. Price refresh failed. <Link className="underline" href="/enrich?filter=unvalued">Check missing valuations</Link></p>}
                 {Array.isArray(receipt.warnings) && receipt.warnings.map((message, index) => (
-                  <p className="mt-2 text-sm text-amber" key={index}>{String(message)}</p>
+                  <p className="mt-2 text-sm text-amber" key={index}>{String(message).replace("verify prices in Enrich", "verify prices in Holdings")}</p>
                 ))}
+                <details className="mt-2 text-sm">
+                  <summary className="cursor-pointer">Import details</summary>
+                  <dl className="mt-2 grid gap-3">
+                    {Object.entries(receipt)
+                      .filter(([key, value]) => key !== "filename" && ["string", "number", "boolean"].includes(typeof value))
+                      .map(([key, value]) => <Stat key={key} label={key.replaceAll("_", " ")} value={String(value)} />)}
+                  </dl>
+                </details>
               </>
             ) : <p className="mt-2 text-sm text-ink-2">Draft created without an import receipt.</p>}
           </div>
@@ -326,6 +345,8 @@ function ReviewWorkspace({
         </div>
       </Section>
 
+      <details>
+        <summary className="cursor-pointer">Changes since the previous review</summary>
       <Section title="Since the previous review">
         {comparison.baseline ? (
           <p className="text-sm text-ink-2">This is the baseline review; comparison begins after it is completed.</p>
@@ -344,6 +365,7 @@ function ReviewWorkspace({
         {!comparison.baseline && <ReviewChanges payload={payload} />}
         <p className="mt-3 text-xs text-ink-2">{comparison.disclaimer}</p>
       </Section>
+      </details>
 
       <Section title="Breaches and contributors">
         {grouped.breaches.length === 0 ? <p className="text-sm text-ink-2">No captured concentration breaches.</p> : (
@@ -366,7 +388,7 @@ function ReviewWorkspace({
             <select
               className="mt-1 h-[30px] w-full border border-rule-2 bg-bg-2 px-3 text-ink"
               value={payload.inputs.mode}
-              disabled={readOnly || isSaving}
+              disabled={readOnly || isSaving || pendingContribution}
               onChange={(event) =>
                 void onSave({ mode: event.target.value as ReviewCapitalMode }).catch(() => undefined)
               }
@@ -376,17 +398,21 @@ function ReviewWorkspace({
               <option value="new-with-sells">Deploy cash with sells</option>
             </select>
           </label>
-          <label className="font-mono text-micro uppercase text-ink-2">
+          {payload.inputs.mode !== "existing-only" && <div className="font-mono text-micro uppercase text-ink-2">
             {payload.inputs.contribution_label}
             <div className="mt-1 flex gap-2">
-              <Input type="number" min="0" step="0.01" value={contribution} disabled={readOnly || isSaving} onChange={(event) => setContribution(event.target.value)} />
-              <Button type="button" variant="outline" disabled={readOnly || isSaving} onClick={() => void onSave({ contribution: Number(contribution) }).catch(() => undefined)}>Save</Button>
+              <Input aria-label={payload.inputs.contribution_label} type="number" min="0" step="0.01" value={contribution} disabled={readOnly || isSaving} onChange={(event) => setContribution(event.target.value)} />
+              {pendingContribution && <>
+                <Button type="button" variant="outline" disabled={isSaving || !contribution || Number(contribution) < 0} onClick={() => void onSave({ contribution: Number(contribution) }).catch(() => undefined)}>Save</Button>
+                <Button variant="outline" disabled={isSaving} onClick={() => setContribution(String(payload.inputs.contribution))}>Undo</Button>
+              </>}
             </div>
-          </label>
+          </div>}
         </div>
       </Section>
 
       <Section title="Ranked actions">
+        {pendingContribution && <p role="status">Save or undo your contribution to update these proposals.</p>}
         {blocked && <p className="mb-3 text-sm text-amber">Save a readiness override above to accept, adjust, complete or export.</p>}
         {!readOnly && <p className="mb-3 text-sm">Save funding sales before purchases. Reduce purchases before removing a funding sale.</p>}
         <div className="mb-3 flex flex-wrap gap-3 font-mono text-micro uppercase text-ink-2">
@@ -400,7 +426,7 @@ function ReviewWorkspace({
                 action={action}
                 index={index}
                 readOnly={readOnly}
-                saving={isSaving}
+                saving={isSaving || pendingContribution}
                 blocked={blocked}
                 onSave={(decision, adjustedAmount, note) => onSave({ action_decision: { key: action.key, decision, adjusted_amount: adjustedAmount, note } })}
               />
@@ -428,9 +454,11 @@ function ReviewWorkspace({
       )}
 
       <Section title="Complete and export">
+        {!readOnly && <p className="mb-3 text-sm">Completion freezes saved decisions permanently. No orders are placed.</p>}
+        {pendingContribution && <a className="underline" href="#section-Capital-decision">Save or undo your contribution first</a>}
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" disabled={isSaving || blocked || exporting} onClick={download}>Export persisted decisions</Button>
-          {!readOnly && <Button type="button" disabled={isSaving || blocked || exporting} onClick={() => void complete()}>Complete review</Button>}
+          <Button type="button" variant="outline" disabled={isSaving || pendingContribution || blocked || exporting} onClick={download}>Export persisted decisions</Button>
+          {!readOnly && <Button type="button" disabled={isSaving || pendingContribution || blocked || exporting} onClick={() => void complete()}>Complete review</Button>}
         </div>
         <p className="mt-3 text-xs text-ink-2">All amounts and units are point-in-time estimates, not trading, tax, or accounting instructions.</p>
         <p className="sr-only" role="status" aria-live="polite">{completionMessage}</p>
@@ -447,12 +475,20 @@ function ReviewPageInner() {
   const requestedId = Number.isInteger(parsed) && parsed > 0 ? parsed : null;
   const recoveryJob = params.get("job");
   const reviewState = useMonthlyReview(requestedId);
+  const createDraft = async (job?: string) => {
+    try {
+      const created = await reviewState.create(job);
+      router.replace(`/review?review=${created.id}`);
+    } catch {
+      // The hook displays the server error alongside the retry action.
+    }
+  };
   if (reviewState.isLoading) {
     return <div className="space-y-5"><PageHeader title="Monthly review" showPortfolioPicker={false} /><Skeleton className="h-20" /><Skeleton className="h-56" /><Skeleton className="h-72" /></div>;
   }
 
-  if (reviewState.listError && reviewState.reviews.length === 0) {
-    return <div className="space-y-4"><PageHeader title="Monthly review" showPortfolioPicker={false} /><Alert variant="destructive"><AlertDescription>{reviewState.listError}</AlertDescription></Alert></div>;
+  if (reviewState.listError && !reviewState.review) {
+    return <div className="space-y-4"><PageHeader title="Monthly review" showPortfolioPicker={false} /><Alert variant="destructive"><AlertDescription>{reviewState.listError}</AlertDescription></Alert><Button onClick={() => window.location.reload()}>Retry</Button></div>;
   }
 
   if (!reviewState.review) {
@@ -461,7 +497,8 @@ function ReviewPageInner() {
         <PageHeader title="Monthly review" showPortfolioPicker={false} />
         <Section title={recoveryJob ? "Recover import review" : "No reviews yet"}>
           <p className="text-sm text-ink-2">{recoveryJob ? "The import finished, but its review handoff needs to be retried." : "Create a point-in-time draft from the current portfolio, targets, rules, cash, prices, and FX."}</p>
-          <Button className="mt-3" disabled={reviewState.isSaving} onClick={() => void reviewState.create(recoveryJob ?? undefined).catch(() => undefined)}>{recoveryJob ? "Retry review capture" : "Create monthly review"}</Button>
+          {reviewState.error && <p role="alert">{reviewState.error}</p>}
+          <Button className="mt-3" disabled={reviewState.isSaving} onClick={() => void createDraft(recoveryJob ?? undefined)}>{reviewState.isSaving ? "Capturing…" : recoveryJob ? "Retry review capture" : "Create monthly review"}</Button>
         </Section>
       </div>
     );
@@ -472,7 +509,9 @@ function ReviewPageInner() {
     <div className="space-y-5">
       <PageHeader title="Monthly review" showPortfolioPicker={false} right={<span className="font-mono text-chrome uppercase text-ink-2">#{review.id} · {review.period} · {review.status} · v{review.version}</span>} />
       <div className="flex flex-wrap items-end justify-between gap-3 border border-rule bg-bg-1 p-3">
-        <label className="min-w-[260px] font-mono text-micro uppercase text-ink-2">
+        <details>
+          <summary className="cursor-pointer text-sm">Review history ({reviewState.reviews.length})</summary>
+        <label className="font-mono text-micro uppercase text-ink-2">
           Review history
           <select
             className="mt-1 h-[30px] w-full border border-rule-2 bg-bg-2 px-3 text-ink"
@@ -486,16 +525,17 @@ function ReviewPageInner() {
             {reviewState.reviews.map((item) => <option key={item.id} value={item.id}>{item.period} · {item.status} · v{item.version}</option>)}
           </select>
         </label>
-        <p className="font-mono text-micro uppercase text-ink-2">{reviewState.isSaving ? "Saving — history locked" : "Server-saved state"}</p>
+        </details>
+        <Button variant="outline" disabled={reviewState.isSaving} onClick={() => void createDraft()}>New draft from current holdings</Button>
       </div>
 
-      <div role="status" aria-live="polite" className="min-h-5 text-sm text-ink-2">{reviewState.error ?? reviewState.saveMessage}</div>
+      <div role="status" className="text-sm text-ink-2">{reviewState.isSaving ? "Saving…" : !reviewState.error && reviewState.saveMessage}</div>
       {reviewState.error && <Alert variant="destructive"><AlertDescription>{reviewState.error}</AlertDescription></Alert>}
       {recoveryJob && review.source_job_id !== recoveryJob && (
         <Alert>
           <AlertDescription>
             <span>This page was opened from import job {recoveryJob}. Retry its idempotent review capture if the receipt is not represented in history.</span>
-            <Button className="ml-3" size="sm" variant="outline" disabled={reviewState.isSaving} onClick={() => void reviewState.create(recoveryJob).catch(() => undefined)}>Retry review capture</Button>
+            <Button className="ml-3" size="sm" variant="outline" disabled={reviewState.isSaving} onClick={() => void createDraft(recoveryJob)}>Retry review capture</Button>
           </AlertDescription>
         </Alert>
       )}

@@ -43,6 +43,7 @@ export function PortfolioFooter({ portfolioOptions, onManagePortfolio }: Portfol
   // Consume the param once, then strip it so a refresh doesn't reopen it.
   const wantsAddPortfolio = searchParams.get("addPortfolio") === "1";
   const [hasConsumedFlag, setHasConsumedFlag] = useState(false);
+  if (!wantsAddPortfolio && hasConsumedFlag) setHasConsumedFlag(false);
   if (wantsAddPortfolio && !hasConsumedFlag) {
     // React 19 "adjusting state while rendering" — flips action to "add"
     // synchronously, no cascading effect render.

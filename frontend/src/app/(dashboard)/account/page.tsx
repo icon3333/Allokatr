@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState } from "react";
 import { useAccount } from "@/hooks/use-account";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -39,7 +39,9 @@ export default function AccountPage() {
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File>();
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState("");
 
   const handleUsernameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,17 +59,17 @@ export default function AccountPage() {
   };
 
   const handleImport = async () => {
-    const file = fileInputRef.current?.files?.[0];
-    if (!file) {
-      toast.error("No file selected");
-      return;
-    }
+    if (!file || importing) return;
+    setImporting(true);
+    setImportError("");
     try {
       await importData(file);
       setImportOpen(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      setFile(undefined);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to import data");
+      setImportError(err instanceof Error ? err.message : "Failed to import data");
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -176,7 +178,12 @@ export default function AccountPage() {
                   </Button>
                 </a>
 
-                <AlertDialog open={importOpen} onOpenChange={setImportOpen}>
+                <AlertDialog open={importOpen} onOpenChange={(open) => {
+                  if (importing) return;
+                  setFile(undefined);
+                  setImportError("");
+                  setImportOpen(open);
+                }}>
                   <AlertDialogTrigger
                     render={
                       <Button variant="outline">
@@ -186,25 +193,28 @@ export default function AccountPage() {
                   />
                   <AlertDialogContent>
                     <AlertDialogHeader>
-                      <AlertDialogTitle>Import Account Data</AlertDialogTitle>
+                      <AlertDialogTitle>Replace data for {account?.username}?</AlertDialogTitle>
                       <AlertDialogDescription>
                         This replaces holdings, settings, simulations, cash and review history.
-                        Export a backup first. Version 1.0 files keep your current cash but clear
+                        <a className="underline" href="/account/export" download>Export a backup first</a>. Version 1.0 files keep your current cash but clear
                         review history. Holdings without a source are restored as manual.
                         Shared market prices are not included.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <input
-                      ref={fileInputRef}
+                      aria-label="Account archive"
+                      disabled={importing}
+                      onChange={(event) => { setFile(event.target.files?.[0]); setImportError(""); }}
                       type="file"
                       accept=".json"
                       className="text-sm file:mr-3 file:border-0 file:bg-muted file:px-3 file:py-1.5 file:text-sm file:text-foreground hover:file:bg-accent"
                     />
+                    {importError && <p role="alert">{importError}</p>}
                     <AlertDialogFooter>
-                      <AlertDialogCancel>Cancel</AlertDialogCancel>
-                      <AlertDialogAction onClick={handleImport}>
-                        Import
-                      </AlertDialogAction>
+                      <AlertDialogCancel disabled={importing}>Cancel</AlertDialogCancel>
+                      <Button disabled={!file || importing} onClick={handleImport}>
+                        {importing ? "Restoring…" : "Replace account data"}
+                      </Button>
                     </AlertDialogFooter>
                   </AlertDialogContent>
                 </AlertDialog>

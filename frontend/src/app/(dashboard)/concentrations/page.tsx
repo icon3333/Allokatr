@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense } from "react";
+import Link from "next/link";
 import { useConcentrations } from "@/hooks/use-concentrations";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -77,6 +78,7 @@ function ConcentrationsPageInner() {
     );
   }
 
+  const single = selectedPortfolios.size === 1 ? portfolios.find((p) => selectedPortfolios.has(p.name)) : null;
   return (
     <div className="space-y-6">
       <PageHeader title="Concentrations" showPortfolioPicker={false} />
@@ -100,25 +102,30 @@ function ConcentrationsPageInner() {
           {quality.valuedCompanies.length} of {quality.holdingCount} selected positions valued.
           {" "}Known holdings value: {fmt.eur(quality.knownValue)}.
           {quality.missingValuations > 0 && " Unvalued positions are excluded from chart percentages; their missing value is unknown, not zero."}
+          {quality.missingValuations > 0 && <>{" "}<Link className="underline" href={`/enrich?filter=unvalued${single ? `&portfolio=${single.id}` : ""}`}>
+            {single ? "Fix missing valuations" : "Check missing valuations across the account"}
+          </Link></>}
         </p>
         <p>
           Unknown classifications: {quality.unknownCountry} country, {quality.unknownSector} sector,
-          {" "}{quality.unknownThesis} thesis. Countries describe issuer domicile, not revenue exposure.
-          {" "}ETFs are not looked through to underlying holdings.
+          {" "}{quality.unknownThesis} thesis.
         </p>
         <p>
           Oldest known valuation: {quality.oldestValuation ?? "unavailable"}.
           {" "}{quality.staleValuations} valuations at least 90 days old;
           {" "}{quality.unknownPriceAge} with unknown age. Manual values use their own timestamp.
-          {" "}FX freshness is not provided by this view.
-          {" "}Valuation dates do not date the CSV import. Full transaction history is required;
-          failed imports retain previous holdings, and omitted history cannot be recovered.
         </p>
         <p>
           {includeCash ? "Account-wide cash is included" : "Cash is excluded"}
           {includeCash && !isAllSelected ? "; it is not assigned to the selected virtual portfolios" : ""}.
           {" "}Percentages use known selected holdings{includeCash ? " plus account-wide cash" : ""}.
         </p>
+        <details>
+          <summary className="cursor-pointer">How to read these figures</summary>
+          Countries describe issuer domicile, not revenue exposure. ETFs are not looked through to underlying holdings.
+          FX freshness is not provided by this view. Valuation dates do not date the CSV import. Full transaction history is required;
+          failed imports retain previous holdings, and omitted history cannot be recovered.
+        </details>
         <details>
           <summary className="cursor-pointer">
             Saved portfolio targets — {targetsLoading ? "loading" : targetsError ? "unavailable" : `${targets.missing} selected portfolios without a target`} (raw, not normalized)
@@ -139,6 +146,7 @@ function ConcentrationsPageInner() {
                 ))}
               </ul>
               <p>Explicit 0% is a saved zero target. Missing targets are not inferred; filtered targets are not rescaled.</p>
+              <Link className="underline" href="/plan#targets">Edit targets in Plan</Link>
               <p>Actual target comparison uses the whole account excluding cash, not the filtered chart denominator.
                 {" "}Deviations are unavailable when account valuations are incomplete or known holdings total zero.</p>
             </div>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -37,6 +38,7 @@ export function SimulatorHeader({ sim }: Props) {
   const [saveDialogMode, setSaveDialogMode] = useState<"save" | "rename">("save");
   const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
   const [applyDialogOpen, setApplyDialogOpen] = useState(false);
+  const [applied, setApplied] = useState<{ id: number; name: string } | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
 
   const isPortfolioMode = sim.mode === "portfolio";
@@ -283,6 +285,12 @@ export function SimulatorHeader({ sim }: Props) {
       </div>
 
       {/* Allocation summary (sandbox with totalAmount) */}
+      {isPortfolioMode && applied && applied.id === applyTargetId && (
+        <p role="status" className="text-sm">
+          Last transfer: {applied.name}.{" "}
+          <Link className="underline" href={`/plan?portfolio=${applied.id}`}>Check proposed trades</Link>
+        </p>
+      )}
       {isPortfolioMode && sim.items.length > 0 && (
         <AllocationSummaryBadge
           totalPercent={sim.allocationSummary.totalPercent}
@@ -313,11 +321,12 @@ export function SimulatorHeader({ sim }: Props) {
         onOpenChange={setApplyDialogOpen}
         targetPortfolioName={applyTargetName}
         mapping={applyMapping}
-        onConfirm={() =>
-          applyTargetId != null
-            ? sim.applyToPlan(applyTargetId)
-            : Promise.resolve(false)
-        }
+        onConfirm={async () => {
+          if (applyTargetId == null) return false;
+          const ok = await sim.applyToPlan(applyTargetId);
+          if (ok) setApplied({ id: applyTargetId, name: applyTargetName });
+          return ok;
+        }}
       />
 
       <CloneDialog

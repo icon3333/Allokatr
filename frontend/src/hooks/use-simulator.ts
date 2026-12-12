@@ -816,14 +816,15 @@ export function useSimulator() {
             portfolios: updatedPortfolios,
           }),
         });
-        toast.success("Applied to Plan — open /plan to see the trades");
+        await flushAutoSave();
+        toast.success("Plan targets updated");
         return true;
       } catch {
         toast.error("Failed to apply to Plan");
         return false;
       }
     },
-    [items]
+    [items, flushAutoSave]
   );
 
   // =========================================================================

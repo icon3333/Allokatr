@@ -3,6 +3,8 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { useOverview } from "@/hooks/use-overview";
+import { useApiQuery } from "@/lib/api-cache";
+import type { ReviewListResponse } from "@/types/monthly-review";
 import { SensitiveValue } from "@/components/domain/anonymous-mode";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -131,6 +133,8 @@ export default function OverviewPage() {
     countryViolations,
     rules,
   } = useOverview();
+  const history = useApiQuery<ReviewListResponse>("/monthly-reviews");
+  const draft = history.data?.data.reviews.find((item) => item.status === "draft");
 
   if (isLoading) {
     return (
@@ -165,21 +169,18 @@ export default function OverviewPage() {
   return (
     <div className="space-y-6">
       <header className="border border-border bg-card">
-        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border px-5 py-4">
           <div>
-            <div className="font-mono text-chrome uppercase text-muted-foreground">
-              OPERATOR OVERVIEW
-            </div>
             <h1 className="mt-1 text-title font-bold">
               Portfolio Status
             </h1>
           </div>
           <div className="flex items-center gap-2 border border-border bg-bg px-3 py-2 font-mono text-xs uppercase">
             <StatusMark status={healthStatus.icon} />
-            <span>{healthStatus.title}</span>
+            <span>{metrics?.total_items === 0 ? "No holdings yet" : healthStatus.title}</span>
           </div>
         </div>
-        <div className="grid gap-px bg-border md:grid-cols-4">
+        <div className="grid grid-cols-2 gap-px bg-border md:grid-cols-4">
           <MetricCell
             label="Total Exposure"
             value={
@@ -202,8 +203,17 @@ export default function OverviewPage() {
           <MetricCell
             label="Positions"
             value={<span className="font-mono">{int(metrics?.total_items ?? 0)}</span>}
-            muted={`${int(metrics?.missing_prices ?? 0)} missing prices`}
+            muted={`${int(metrics?.missing_prices ?? 0)} missing ${metrics?.missing_prices === 1 ? "price" : "prices"}`}
           />
+        </div>
+        <div className="flex flex-wrap gap-4 border-t border-border p-4 text-sm">
+          {metrics?.total_items === 0 && <span>Start with a broker file or a single position.</span>}
+          {!!metrics?.missing_prices && <Link className="underline" href="/enrich?filter=unvalued">Check missing valuations</Link>}
+          {draft && <Link className="underline" href={`/review?review=${draft.id}`}>Resume review · {draft.period}</Link>}
+          {history.error && <Link className="underline" href="/review">Check review history</Link>}
+          <Link className="underline" href="/enrich?action=import">Import CSV</Link>
+          <Link className="underline" href="/enrich?action=add">Add position</Link>
+          {!!metrics?.total_items && <Link className="underline" href="/enrich">Manage holdings and cash</Link>}
         </div>
       </header>
 

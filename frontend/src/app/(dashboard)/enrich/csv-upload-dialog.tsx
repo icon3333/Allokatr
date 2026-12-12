@@ -111,7 +111,9 @@ function UploadForm({ onCancel }: { onCancel: () => void }) {
       </div>
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
-        <Button type="submit" disabled={!hasFile}>Upload</Button>
+        <Button type="submit" disabled={!hasFile}>
+          {mode === "replace" ? "Replace broker holdings" : "Add or update holdings"}
+        </Button>
       </DialogFooter>
     </form>
   );

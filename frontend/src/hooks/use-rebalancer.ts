@@ -18,6 +18,10 @@ interface UseRebalancerReturn {
   setMode: (mode: RebalanceMode) => void;
   investmentAmount: number;
   setInvestmentAmount: (amount: number) => void;
+  recalculating: boolean;
+  saveFailed: boolean;
+  retry: () => void;
+  isSaving: boolean;
   selectedPortfolio: string;
   isLoading: boolean;
   error: string | null;
@@ -43,7 +47,7 @@ export function useRebalancer(): UseRebalancerReturn {
   // Capital mode + amount are part of the plan — persisted server-side
   // under their own page key so they survive reloads and devices. Local
   // edits override the saved values; the saved values seed the initial view.
-  const { persistState, hydrate } = usePagePersistence<{
+  const { persistState, hydrate, isSaving, saveFailed, retry } = usePagePersistence<{
     capitalMode: string;
     investmentAmount: string;
   }>("plan");
@@ -123,11 +127,15 @@ export function useRebalancer(): UseRebalancerReturn {
     setMode,
     investmentAmount,
     setInvestmentAmount,
+    isSaving,
+    saveFailed,
+    retry,
+    recalculating: investmentAmount !== debouncedAmount || dataQuery.isLoading || dataQuery.isValidating,
     selectedPortfolio,
     isLoading:
       (dataQuery.isLoading && !effectiveData) ||
       indexQuery.isLoading ||
       planStateQuery.isLoading,
-    error: dataQuery.error,
+    error: dataQuery.error ?? dataQuery.refreshError ?? planStateQuery.error,
   };
 }

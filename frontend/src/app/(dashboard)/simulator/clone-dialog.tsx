@@ -48,9 +48,10 @@ export function CloneDialog({
   useEffect(() => {
     const initialize = () => {
       if (open && portfolios.length > 0) {
-        const firstId = String(portfolios[0].id);
-        setSelectedPortfolioId(firstId);
-        setName(`Clone of ${portfolios[0].name}`);
+        const source = portfolios.find((p) => p.name !== "-" && (p.total_value ?? 0) > 0)
+          ?? portfolios.find((p) => p.name !== "-") ?? portfolios[0];
+        setSelectedPortfolioId(String(source.id));
+        setName(`Clone of ${source.name}`);
         setValueMode("with-values");
         setLoading(false);
       }
@@ -98,7 +99,9 @@ export function CloneDialog({
               onValueChange={handlePortfolioChange}
             >
               <SelectTrigger>
-                <SelectValue placeholder="Select portfolio" />
+                <SelectValue placeholder="Select portfolio">
+                  {portfolios.find((p) => String(p.id) === selectedPortfolioId)?.name}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {portfolios.map((p) => (

@@ -4,6 +4,7 @@ Run: uv run --no-project --with playwright python tests/browser_concentrations.p
 Every auth/API request is intercepted; no live accounts, data or writes.
 """
 import json
+import os
 from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import sync_playwright, expect
 
@@ -32,7 +33,7 @@ def expect_chart_percentages(page, percentages):
 
 
 with sync_playwright() as playwright:
-    browser = playwright.chromium.launch(headless=True)
+    browser = playwright.chromium.launch(headless=True, channel=os.getenv("PLAYWRIGHT_CHANNEL"))
     for mode in ("complete", "partial", "unvalued", "zero", "mixed-zero", "cash-pending",
                  "targets-failed", "targets-refresh-failed", "holdings-refresh-failed", "failed", "empty"):
         context = browser.new_context(viewport={"width": 1280, "height": 1000})
@@ -154,7 +155,7 @@ with sync_playwright() as playwright:
                     expect(page).to_have_url(BASE + "/performance")
                     page.get_by_role("link", name="Concentrations", exact=True).click()
                     expect(page).to_have_url(BASE + "/concentrations")
-                expect(coverage.locator("summary")).to_contain_text("unavailable", timeout=20000)
+                expect(coverage.locator("summary").filter(has_text="Saved portfolio targets")).to_contain_text("unavailable", timeout=20000)
                 page.get_by_text("Saved portfolio targets —", exact=False).click()
                 expect(coverage).to_contain_text("comparisons are unavailable")
                 expect(coverage).not_to_contain_text("actual 25,00 %")

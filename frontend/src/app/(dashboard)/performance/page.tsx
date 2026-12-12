@@ -93,9 +93,15 @@ function PerformancePageInner() {
 
       {portfolioData?.num_holdings === 0 && (
         <p className="text-sm text-muted-foreground">
-          No holdings to measure yet. <Link className="underline" href="/enrich">Add or import positions in Enrich</Link>,
+          No holdings to measure yet. <Link className="underline" href={isAllPortfolios ? "/enrich" : `/enrich?portfolio=${selectedPortfolioId}`}>Add or import positions in Holdings</Link>,
           then <Link className="underline" href="/plan">set your targets in Plan</Link>.
         </p>
+      )}
+      {!!portfolioData?.num_holdings && (
+        <div className="flex flex-wrap gap-4 text-sm">
+          <Link className="underline" href={isAllPortfolios ? "/enrich" : `/enrich?portfolio=${selectedPortfolioId}`}>Edit holdings</Link>
+          <Link className="underline" href={isAllPortfolios ? "/plan" : `/plan?portfolio=${selectedPortfolioId}`}>Review targets</Link>
+        </div>
       )}
       <SummaryPanel
         portfolioData={portfolioData}

@@ -6,6 +6,7 @@ import { apiFetch, apiPostForm, ApiError } from "@/lib/api";
 import { useApiQuery, invalidateApiCache } from "@/lib/api-cache";
 import {
   filterItems,
+  getValueSource,
   sortItems,
   computeMetrics,
   computeColumnHealth,
@@ -83,8 +84,8 @@ export function useEnrich() {
     return typeof avail === "number" ? avail : null;
   }, [builderQuery.data]);
 
-  const isLoading = itemsQuery.isLoading || portfoliosQuery.isLoading;
-  const error = itemsQuery.error ?? portfoliosQuery.error;
+  const isLoading = itemsQuery.isLoading || portfoliosQuery.isLoading || dropdownQuery.isLoading || cashQuery.isLoading;
+  const error = itemsQuery.error ?? portfoliosQuery.error ?? dropdownQuery.error ?? cashQuery.error;
 
   // Filters & sort.
   // selectedPortfolio (name) is derived from `?portfolio=<id>` in the URL,
@@ -96,7 +97,7 @@ export function useEnrich() {
   const [sort, setSort] = useState<SortState>({ column: null, direction: "asc" });
 
   // Selection
-  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [selection, setSelectedIds] = useState<Set<number>>(new Set());
   const lastCheckedIndex = useRef<number | null>(null);
 
   // --- Derived state ---
@@ -112,12 +113,15 @@ export function useEnrich() {
     return match?.name ?? null;
   }, [portfolioIdFromUrl, portfolioDropdown]);
 
-  const filteredItems = useMemo(
-    () => filterItems(items, selectedPortfolio, searchQuery),
-    [items, selectedPortfolio, searchQuery]
-  );
+  const unvaluedOnly = searchParams.get("filter") === "unvalued";
+  const filteredItems = useMemo(() => {
+    const matches = filterItems(items, selectedPortfolio, searchQuery);
+    return unvaluedOnly ? matches.filter((item) => getValueSource(item) === "none") : matches;
+  }, [items, selectedPortfolio, searchQuery, unvaluedOnly]);
 
   const sortedItems = useMemo(() => sortItems(filteredItems, sort), [filteredItems, sort]);
+  // Never send hidden rows to bulk editing or deletion after a filter change.
+  const selectedIds = useMemo(() => new Set(filteredItems.filter((i) => selection.has(i.id)).map((i) => i.id)), [filteredItems, selection]);
 
   const metrics = useMemo(() => computeMetrics(filteredItems), [filteredItems]);
   const columnHealth = useMemo(() => computeColumnHealth(filteredItems), [filteredItems]);
@@ -427,16 +431,12 @@ export function useEnrich() {
       if (!res.success) throw new Error("Update failed");
       setCashBalance(res.cash);
       toast.success("Cash balance updated");
+      return res.cash;
     } catch {
       toast.error("Failed to update cash balance");
+      return null;
     }
   }, []);
-
-  const useBuilderAsCash = useCallback(async () => {
-    if (builderAvailable != null) {
-      await saveCash(builderAvailable);
-    }
-  }, [builderAvailable, saveCash]);
 
   // --- Bulk edit ---
 
@@ -723,7 +723,7 @@ export function useEnrich() {
     (id: number, index: number, shiftKey: boolean) => {
       setSelectedIds((prev) => {
         const next = new Set(prev);
-        if (shiftKey && lastCheckedIndex.current !== null) {
+        if (shiftKey && lastCheckedIndex.current !== null && lastCheckedIndex.current < sortedItems.length) {
           const start = Math.min(lastCheckedIndex.current, index);
           const end = Math.max(lastCheckedIndex.current, index);
           for (let i = start; i <= end; i++) {
@@ -750,6 +750,7 @@ export function useEnrich() {
     items,
     sortedItems,
     filteredItems,
+    unvaluedOnly,
     metrics,
     columnHealth,
     portfolioOptions,
@@ -793,7 +794,6 @@ export function useEnrich() {
 
     // Cash
     saveCash,
-    useBuilderAsCash,
 
     // Bulk
     applyBulkEdit,

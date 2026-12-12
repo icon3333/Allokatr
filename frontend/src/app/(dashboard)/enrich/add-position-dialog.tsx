@@ -41,6 +41,7 @@ interface AddPositionDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   portfolios: PortfolioDropdownItem[];
+  initialPortfolioId: number | null;
   countryOptions: string[];
   onValidateIdentifier: (identifier: string) => Promise<IdentifierValidation>;
   onSubmit: (form: AddPositionForm) => Promise<{ success: boolean; error?: string }>;
@@ -50,11 +51,12 @@ export function AddPositionDialog({
   open,
   onOpenChange,
   portfolios,
+  initialPortfolioId,
   countryOptions,
   onValidateIdentifier,
   onSubmit,
 }: AddPositionDialogProps) {
-  const [form, setForm] = useState<AddPositionForm>(INITIAL_FORM);
+  const [form, setForm] = useState<AddPositionForm>({ ...INITIAL_FORM, portfolio_id: initialPortfolioId });
   const [validation, setValidation] = useState<IdentifierValidation>({
     loading: false,
     status: null,
@@ -136,8 +138,8 @@ export function AddPositionDialog({
     setForm((f) => ({ ...f, [key]: value }));
 
   return (
-    <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-md">
+    <Dialog open={open} onOpenChange={(value) => { if (!isSubmitting) handleClose(value); }}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Add Position</DialogTitle>
         </DialogHeader>
@@ -177,6 +179,7 @@ export function AddPositionDialog({
             </label>
             <Input
               className={`text-sm ${errors.name ? "border-red-400" : ""}`}
+              aria-label="Company name"
               value={form.name}
               onChange={(e) => update("name", e.target.value)}
             />
@@ -209,6 +212,7 @@ export function AddPositionDialog({
             <label className="text-xs text-muted-foreground mb-1 block">Sector *</label>
             <Input
               className={`text-sm ${errors.sector ? "border-red-400" : ""}`}
+              aria-label="Sector"
               value={form.sector}
               onChange={(e) => update("sector", e.target.value)}
             />
@@ -298,10 +302,10 @@ export function AddPositionDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => handleClose(false)}>
+          <Button variant="outline" disabled={isSubmitting} onClick={() => handleClose(false)}>
             Cancel
           </Button>
-          <Button onClick={handleSubmit} disabled={isSubmitting}>
+          <Button onClick={handleSubmit} disabled={isSubmitting || validation.loading}>
             {isSubmitting && <span className="font-mono text-micro uppercase tracking-[0.12em] text-amber">FETCHING…</span>}
             Add Position
           </Button>

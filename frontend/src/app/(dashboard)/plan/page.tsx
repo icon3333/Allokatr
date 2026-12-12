@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense } from "react";
+import { PlanLink as Link } from "@/components/shell/plan-link";
 import { useBuilder } from "@/hooks/use-builder";
 import { BudgetSection } from "./budget-section";
 import { RulesSection } from "@/components/domain/rules-section";
@@ -52,6 +53,7 @@ function PlanPageInner() {
         <Alert variant="destructive">
           <AlertDescription>{builder.error}</AlertDescription>
         </Alert>
+        <button className="underline" onClick={() => window.location.reload()}>Retry</button>
       </div>
     );
   }
@@ -70,18 +72,33 @@ function PlanPageInner() {
         }
       />
 
-      {/* Budget + Rules side by side on large screens */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <BudgetSection
-          budget={builder.budget}
-          setBudgetField={builder.setBudgetField}
-          populateAlreadyInvested={builder.populateAlreadyInvested}
-          portfolioMetrics={builder.portfolioMetrics}
-        />
-        <RulesSection rules={builder.rules} setRule={builder.setRule} />
+      <div className="flex flex-wrap gap-4 text-sm">
+        {builder.portfolios.length > 0
+          ? <a className="underline" href="#targets">Edit targets ({Number(builder.totalAllocation.toFixed(2))}% allocated)</a>
+          : <Link className="underline" href="/enrich?addPortfolio=1">Create your first portfolio</Link>}
+        <Link className="underline" href="/review">Monthly review</Link>
       </div>
+      {builder.saveFailed && <p role="alert">Plan changes were not saved. <button className="underline" onClick={builder.retry}>Retry saving</button></p>}
+      <div id="proposal" className="scroll-mt-44"><RebalancePlan hasPortfolios={builder.portfolios.length > 0} /></div>
+
+      <details id="targets" className="scroll-mt-44">
+        <summary className="cursor-pointer">Budget and concentration rules</summary>
+        <div className="mt-4 grid gap-6 lg:grid-cols-2">
+          <BudgetSection
+            budget={builder.budget}
+            setBudgetField={builder.setBudgetField}
+            populateAlreadyInvested={builder.populateAlreadyInvested}
+            portfolioMetrics={builder.portfolioMetrics}
+          />
+          <RulesSection rules={builder.rules} setRule={builder.setRule} />
+        </div>
+      </details>
 
       {/* Portfolio list */}
+      {builder.suggested && <p className="text-sm">
+        Equal weights are a starting point. Edit them or{" "}
+        <button className="underline" onClick={builder.acceptSuggestion}>save these targets</button>.
+      </p>}
       <PortfolioList
         portfolios={builder.portfolios}
         expandedPortfolios={builder.expandedPortfolios}
@@ -113,7 +130,8 @@ function PlanPageInner() {
         }}
       />
 
-      {/* Allocation summary */}
+      <a className="inline-block underline text-sm" href="#proposal">Check updated proposal</a>
+
       <AllocationSummary
         portfolios={builder.portfolios}
         totalInvestableCapital={builder.budget.totalInvestableCapital}
@@ -125,8 +143,6 @@ function PlanPageInner() {
         onExportPDF={builder.exportPDF}
       />
 
-      {/* The trades implied by the targets above */}
-      <RebalancePlan />
     </div>
   );
 }
