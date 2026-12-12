@@ -91,17 +91,20 @@ export const PortfolioRow = React.memo(function PortfolioRow({
   return (
     <div className="border border-border bg-card overflow-hidden">
       {/* Collapsed strip */}
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
       <button
         type="button"
+        aria-expanded={expanded}
         onClick={onToggleExpanded}
-        className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted/50 transition-colors"
+        className="flex flex-1 items-center gap-3 text-left hover:bg-muted/50 transition-colors"
       >
         <span aria-hidden className="text-ink-2 leading-none w-3 inline-block shrink-0">
           {expanded ? "▴" : "▾"}
         </span>
         <span className="flex-1 font-medium text-sm">{portfolio.name}</span>
+      </button>
 
-        <div className="flex items-center gap-4 text-sm tabular-nums">
+        <div className="flex flex-wrap items-center gap-4 text-sm tabular-nums">
           {/* Allocation % */}
           <div
             className="flex items-center gap-1"
@@ -151,7 +154,7 @@ export const PortfolioRow = React.memo(function PortfolioRow({
             {currentPositions} current
           </span>
         </div>
-      </button>
+      </div>
 
       {/* Expanded content */}
       {expanded && (

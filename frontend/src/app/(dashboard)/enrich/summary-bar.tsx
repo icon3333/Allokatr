@@ -22,8 +22,7 @@ interface SummaryBarProps {
   onAddPosition: () => void;
   onCsvUpload: () => void;
   onDownloadCSV: () => void;
-  onSaveCash: (amount: number) => void;
-  onUseBuilderAsCash: () => void;
+  onSaveCash: (amount: number) => Promise<number | null>;
 }
 
 export function SummaryBar({
@@ -41,10 +40,16 @@ export function SummaryBar({
   onCsvUpload,
   onDownloadCSV,
   onSaveCash,
-  onUseBuilderAsCash,
 }: SummaryBarProps) {
   const [cashInput, setCashInput] = useState(eur(cashBalance));
   const cashOriginal = useRef(cashBalance);
+  const [savingCash, setSavingCash] = useState(false);
+  const save = useCallback(async (amount: number) => {
+    setSavingCash(true);
+    const saved = await onSaveCash(amount);
+    setCashInput(eur(saved ?? cashBalance));
+    setSavingCash(false);
+  }, [cashBalance, onSaveCash]);
 
   const handleCashFocus = useCallback(() => {
     cashOriginal.current = cashBalance;
@@ -61,9 +66,8 @@ export function SummaryBar({
       setCashInput(eur(cashBalance));
       return;
     }
-    onSaveCash(val);
-    setCashInput(eur(val));
-  }, [cashInput, cashBalance, onSaveCash]);
+    void save(val);
+  }, [cashInput, cashBalance, save]);
 
   // Sync cash display when cashBalance prop changes
   const prevCash = useRef(cashBalance);
@@ -86,16 +90,18 @@ export function SummaryBar({
           <span className="font-semibold">{metrics.total}</span>
         </div>
         <div>
-          <span className="text-muted-foreground">Holdings</span>{" "}
+          <span className="text-muted-foreground">Known value</span>{" "}
           <SensitiveValue className="font-semibold">
             {eur(metrics.totalValue)}
           </SensitiveValue>
         </div>
-        <div className="flex items-center gap-1.5">
-          <span className="text-muted-foreground">Cash</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-muted-foreground">Account cash</span>
           <SensitiveValue>
             <Input
               className="h-7 w-28 text-xs sensitive-value"
+              aria-label="Account cash"
+              disabled={savingCash}
               value={cashInput}
               onChange={(e) => setCashInput(e.target.value)}
               onFocus={handleCashFocus}
@@ -103,18 +109,19 @@ export function SummaryBar({
               onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLElement).blur()}
             />
           </SensitiveValue>
-          {builderAvailable != null && (
+          {savingCash && <span role="status">Saving…</span>}
+          {builderAvailable != null && builderAvailable >= 0 && builderAvailable !== cashBalance && (
             <button
-              onClick={onUseBuilderAsCash}
+              disabled={savingCash}
+              onClick={() => void save(builderAvailable)}
               className="font-mono text-micro uppercase tracking-[0.12em] text-ink-2 hover:text-cyan transition-colors"
-              title={`Use ${eur(builderAvailable)} from Builder`}
             >
-              USE BUILDER
+              Set cash to <SensitiveValue>{eur(builderAvailable)}</SensitiveValue> from Plan
             </button>
           )}
         </div>
         <div>
-          <span className="text-muted-foreground">Total</span>{" "}
+          <span className="text-muted-foreground">Shown value + account cash</span>{" "}
           <SensitiveValue className="font-semibold">
             {eur(portfolioTotal)}
           </SensitiveValue>
@@ -135,12 +142,12 @@ export function SummaryBar({
           />
         </div>
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" className="h-8 text-xs" onClick={onUpdateAll} disabled={isPriceUpdating}>
-            {isPriceUpdating ? "Updating..." : "Update All"}
+            {isPriceUpdating ? "Updating..." : "Update all prices"}
           </Button>
           {selectedCount > 0 && (
-            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={onUpdateSelected}>
+            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={onUpdateSelected} disabled={isPriceUpdating}>
               Update ({selectedCount})
             </Button>
           )}

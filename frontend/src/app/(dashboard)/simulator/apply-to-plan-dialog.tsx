@@ -39,14 +39,14 @@ export function ApplyToPlanDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(value) => { if (!loading) onOpenChange(value); }}>
       <DialogContent className="sm:max-w-[420px]">
         <DialogHeader>
           <DialogTitle>Apply to Plan</DialogTitle>
           <DialogDescription>
             {blocked
               ? `Plan unchanged. Remove unheld positions or set their amounts to zero before applying to “${targetPortfolioName}”.`
-              : `Replace the positions of “${targetPortfolioName}” in the Plan with these weights.`}
+              : `Replace the targets for “${targetPortfolioName}” with these weights. Positions not listed lose their targets. Holdings stay unchanged.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -86,12 +86,7 @@ export function ApplyToPlanDialog({
             onClick={handleConfirm}
             disabled={loading || blocked || mapping.rows.length === 0}
           >
-            {loading && (
-              <span className="font-mono text-micro uppercase tracking-[0.12em] text-amber">
-                FETCHING…
-              </span>
-            )}
-            Apply
+            {loading ? "Saving targets…" : "Apply"}
           </Button>
         </DialogFooter>
       </DialogContent>

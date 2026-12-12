@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { PlanLink as Link } from "@/components/shell/plan-link";
 import { useRebalancer } from "@/hooks/use-rebalancer";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -30,12 +31,11 @@ import { DetailedOverview } from "./detailed-overview";
 import { SummaryFooter } from "./summary-footer";
 
 /**
- * The rebalance plan for the targets configured above it on the Plan page.
+ * The rebalance plan for the saved targets on the Plan page.
  * Targets come from Builder state; the buy/sell math is computed server-side
- * by rebalance_service and re-fetched automatically after target edits (every
- * successful /state write invalidates the portfolio cache).
+ * by rebalance_service and re-fetched after successful builder writes.
  */
-export function RebalancePlan() {
+export function RebalancePlan({ hasPortfolios }: { hasPortfolios: boolean }) {
   const {
     portfolioData,
     rebalanced,
@@ -43,6 +43,10 @@ export function RebalancePlan() {
     setMode,
     investmentAmount,
     setInvestmentAmount,
+    recalculating,
+    isSaving,
+    saveFailed,
+    retry,
     selectedPortfolio,
     isLoading,
     error,
@@ -63,6 +67,13 @@ export function RebalancePlan() {
       <h2 className="font-mono text-micro font-medium uppercase tracking-[0.1em] text-ink">
         Rebalance Plan
       </h2>
+      {isSaving && <p role="status">Saving capital settings…</p>}
+      {saveFailed && <p role="alert">Capital settings were not saved. <button className="underline" onClick={retry}>Retry saving capital</button></p>}
+      <p className="text-sm text-muted-foreground" role="status">
+        {recalculating ? "Recalculating proposal… Previous figures may change." :
+          mode === "new-only" ? "New money only. No sales or orders." : "This proposal may include sales. No orders are placed."}
+        {selectedPortfolio && ` Global totals cover all portfolios. Detailed Overview focuses on ${selectedPortfolio}.`}
+      </p>
 
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(String(v))}>
         <TabsList>
@@ -102,6 +113,7 @@ export function RebalancePlan() {
                     &euro;
                   </span>
                   <Input
+                    aria-label="Investment in euros"
                     type="number"
                     min={0}
                     step={0.01}
@@ -125,8 +137,8 @@ export function RebalancePlan() {
           ) : active.length === 0 ? (
             <Alert>
               <AlertDescription>
-                No portfolios with target allocations found. Set the
-                allocations above first.
+                {hasPortfolios ? <>No trade proposal yet. <a className="underline" href="#targets">Check saved targets</a> and <Link className="underline" href="/enrich">assign holdings to portfolios</Link>.</>
+                  : <>To allocate money, <Link className="underline" href="/enrich?addPortfolio=1">create a portfolio</Link>, assign holdings and set targets.</>}
               </AlertDescription>
             </Alert>
           ) : summary && (

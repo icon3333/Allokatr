@@ -52,7 +52,7 @@ export function PortfolioList({
   onSetPositionWeight,
   onSetSelectedPosition,
 }: PortfolioListProps) {
-  const rounded = Math.round(totalAllocation);
+  const rounded = Number(totalAllocation.toFixed(2));
   let bannerClass: string;
   let bannerBorder: string;
 

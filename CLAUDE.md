@@ -24,6 +24,7 @@ cd frontend && npm run dev                     # Next.js on :3000, proxies /api 
 # Testing
 ./test.sh                                      # Full suite: pytest + tsc + vitest
 venv/bin/python -m tests.browser_account        # After frontend build + Playwright/Chromium install; owns 8065 and 3301
+venv/bin/python -m tests.browser_decisions      # Same ports, separate run: save on navigation → Sandbox → Plan → frozen review
 venv/bin/python -m pip install --upgrade "pip>=26.1.2"
 venv/bin/python -m pip install -r requirements-dev.txt
 venv/bin/python -m pytest tests/ -q            # Backend only (in-memory SQLite)
@@ -60,7 +61,9 @@ SQLite (app/schema.sql + migrations in app/db_manager.py)
 
 **Frontend** (Next.js 16, React 19, shadcn/ui, Tailwind): lives entirely in `frontend/`. Calls the Flask JSON API. App Router structure under `frontend/src/app/(dashboard)/` — one folder per page (performance, plan, simulator, enrich, concentrations, account). The former Builder and Rebalancer pages are merged into `/plan` (targets on top, server-computed rebalance plan below); `/builder` and `/rebalancer` 301 to it. Client-side calc in `frontend/src/lib/*-calc.ts` is display shaping — the capital-mode rebalancing engine lives server-side in `app/services/rebalance_service.py` (exposed via `/simulator/portfolio-data?mode=&amount=`, parity-tested in `tests/test_rebalance_service.py`).
 
-The old Jinja `templates/` and `static/` directories were deleted in commit `4889844`. Don't look for them.
+Dashboard flows and neutral wireframes: `docs/aufgaben-und-wireframes.md`. Holdings uses `/enrich` (`?action=add`, `?action=import`, `?filter=unvalued`); `/plan` shows the proposal before targets. `/review` can resume a draft by ID or capture a new snapshot without repeating the CSV import.
+
+Use `PlanLink` for navigation away from Plan. It flushes pending `builder` and `plan` writes before navigating. Imperative account switches must also await `flushPlanChanges()`. Builder saves invalidate the proposal query explicitly because `/state` writes bypass broad cache invalidation.
 
 ### Services
 Modules of plain functions, not classes. Import the module (`from app.services import allocation_service`) — the package `__init__` re-exports nothing.

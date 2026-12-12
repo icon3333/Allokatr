@@ -47,6 +47,11 @@ export default function SimulatorPage() {
   return (
     <div className="space-y-6">
       <SimulatorHeader sim={sim} />
+      <p className="text-sm text-muted-foreground">
+        {sim.mode === "portfolio"
+          ? "Start from a portfolio copy or build a scenario. Only confirming Apply to Plan changes saved targets. Holdings stay unchanged."
+          : "Test additions against current holdings. Save As keeps the scenario separate. Use Sandbox to build replacement targets."}
+      </p>
       <ItemInputForms sim={sim} />
       <ItemsTable sim={sim} />
       <InvestmentProgress sim={sim} />

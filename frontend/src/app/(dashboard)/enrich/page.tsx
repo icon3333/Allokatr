@@ -1,7 +1,8 @@
 "use client";
 
 import { Suspense, useState, useMemo, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { useEnrich } from "@/hooks/use-enrich";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -35,12 +36,21 @@ function EnrichPageInner() {
   const enrich = useEnrich();
   const { refreshData } = enrich;
   const router = useRouter();
-  const [showAddDialog, setShowAddDialog] = useState(false);
-  const [showCsvDialog, setShowCsvDialog] = useState(false);
+  const params = useSearchParams();
+  const [showAddDialog, setShowAddDialog] = useState(params.get("action") === "add");
+  const [showCsvDialog, setShowCsvDialog] = useState(params.get("action") === "import");
+  const [manage, setManage] = useState(params.get("addPortfolio") === "1");
+  const [createdName, setCreatedName] = useState("");
+  const created = enrich.portfolioDropdown.find((p) => p.name === createdName);
+  const portfolio = enrich.portfolioDropdown.find((p) => p.name === enrich.selectedPortfolio);
+  const holdingsUrl = portfolio ? `/enrich?portfolio=${portfolio.id}` : "/enrich";
+  const closeShortcut = () => {
+    if (params.has("action")) router.replace(holdingsUrl, { scroll: false });
+  };
   const handleCsvComplete = useCallback(async (handoffUrl: string, signal: AbortSignal) => {
     await refreshData();
     if (signal.aborted) return;
-    router.push(handoffUrl);
+    router.replace(handoffUrl);
     setShowCsvDialog(false);
   }, [refreshData, router]);
 
@@ -72,7 +82,7 @@ function EnrichPageInner() {
   if (enrich.isLoading) {
     return (
       <div className="space-y-4">
-        <PageHeader title="Enrich" />
+        <PageHeader title="Holdings" />
         <Skeleton className="h-24 w-full" />
         <Skeleton className="h-96 w-full" />
       </div>
@@ -82,22 +92,22 @@ function EnrichPageInner() {
   if (enrich.error) {
     return (
       <div className="space-y-4">
-        <PageHeader title="Enrich" />
+        <PageHeader title="Holdings" />
         <Alert variant="destructive">
           <AlertDescription>{enrich.error}</AlertDescription>
         </Alert>
+        <button className="underline" onClick={() => void refreshData()}>Retry</button>
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Enrich" />
-
-      <PortfolioFooter
-        portfolioOptions={enrich.portfolioOptions}
-        onManagePortfolio={enrich.managePortfolio}
-      />
+      <PageHeader title="Holdings" />
+      {enrich.unvaluedOnly && <p className="text-sm" role="status">
+        Showing positions without a valuation. Update prices or enter a manual value.{" "}
+        <Link className="underline" href={holdingsUrl}>Show all positions</Link>
+      </p>}
 
       <SummaryBar
         metrics={enrich.metrics}
@@ -105,7 +115,7 @@ function EnrichPageInner() {
         portfolioTotal={enrich.portfolioTotal}
         builderAvailable={enrich.builderAvailable}
         searchQuery={enrich.searchQuery}
-        onSearchChange={enrich.setSearchQuery}
+        onSearchChange={(query) => { enrich.clearSelection(); enrich.setSearchQuery(query); }}
         selectedCount={enrich.selectedIds.size}
         isPriceUpdating={enrich.isPriceUpdating}
         onUpdateAll={enrich.updateAllPrices}
@@ -114,8 +124,24 @@ function EnrichPageInner() {
         onCsvUpload={() => setShowCsvDialog(true)}
         onDownloadCSV={enrich.downloadCSV}
         onSaveCash={enrich.saveCash}
-        onUseBuilderAsCash={enrich.useBuilderAsCash}
       />
+
+      <details open={manage || params.get("addPortfolio") === "1"} onToggle={(event) => setManage(event.currentTarget.open)}>
+        <summary className="cursor-pointer text-sm">Manage portfolios</summary>
+        <PortfolioFooter portfolioOptions={enrich.portfolioOptions} onManagePortfolio={async (action, values) => {
+          const result = await enrich.managePortfolio(action, values);
+          if (result.success && action === "add") setCreatedName(values.add_portfolio_name.toLowerCase());
+          return result;
+        }} />
+      </details>
+      {created && <p role="status" className="text-sm">
+        {created.name} created. Assign positions in the table or{" "}
+        <button className="underline" onClick={() => {
+          router.replace(`/enrich?portfolio=${created.id}`);
+          setCreatedName("");
+        }}>open {created.name}</button>.{" "}
+        <Link className="underline" href={`/plan?portfolio=${created.id}`}>Set targets</Link>
+      </p>}
 
       {enrich.selectedIds.size > 0 && (
         <BulkActionBar
@@ -159,22 +185,25 @@ function EnrichPageInner() {
 
       {enrich.sortedItems.length === 0 && !enrich.isLoading && (
         <div className="text-center py-12 text-muted-foreground">
-          No positions found. Import a CSV or add a position manually.
+          {enrich.searchQuery ? <>No matching positions. <button className="underline" onClick={() => enrich.setSearchQuery("")}>Clear search</button></>
+            : enrich.unvaluedOnly ? "No missing valuations in this selection."
+            : "No positions found. Import a CSV or add a position manually."}
         </div>
       )}
 
-      <AddPositionDialog
+      {showAddDialog && <AddPositionDialog
+        initialPortfolioId={portfolio?.id ?? null}
         open={showAddDialog}
-        onOpenChange={setShowAddDialog}
+        onOpenChange={(open) => { setShowAddDialog(open); if (!open) closeShortcut(); }}
         portfolios={enrich.portfolioDropdown}
         countryOptions={countryOptions}
         onValidateIdentifier={enrich.validateIdentifier}
         onSubmit={enrich.addPosition}
-      />
+      />}
 
       <CsvUploadDialog
         open={showCsvDialog}
-        onOpenChange={setShowCsvDialog}
+        onOpenChange={(open) => { setShowCsvDialog(open); if (!open) closeShortcut(); }}
         onComplete={handleCsvComplete}
       />
     </div>

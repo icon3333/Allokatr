@@ -127,6 +127,9 @@ export function useMonthlyReview(requestedReviewId: number | null) {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(sourceJobId ? { source_job_id: sourceJobId } : {}),
+        }).catch((caught) => {
+          setError(caught instanceof Error ? caught.message : "Could not capture review. Try again.");
+          throw caught;
         });
         const created = response.data.review;
         reviewRef.current = created;
@@ -143,6 +146,7 @@ export function useMonthlyReview(requestedReviewId: number | null) {
     if (pendingCount > 0) return false;
     setCanonicalReview(null);
     setChosenId(id);
+    setSaveMessage("");
     setError(null);
     return true;
   }, [pendingCount]);

@@ -1,6 +1,7 @@
 "use client";
 
-import Link from "next/link";
+import { PlanLink } from "@/components/shell/plan-link";
+import { flushPlanChanges } from "@/hooks/use-page-persistence";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { useTheme } from "next-themes";
@@ -19,17 +20,16 @@ import {
 } from "@/components/ui/dropdown-menu";
 
 const ROW2_GROUPS = [
-  [{ href: "/", label: "Overview" }],
+  [{ href: "/", label: "Overview" }, { href: "/enrich", label: "Holdings" }],
   [
-    { href: "/enrich", label: "Enrich" },
-    { href: "/concentrations", label: "Concentrations" },
     { href: "/performance", label: "Performance" },
+    { href: "/concentrations", label: "Concentrations" },
   ],
   [
     { href: "/plan", label: "Plan" },
     { href: "/review", label: "Review" },
-    { href: "/simulator", label: "Simulator" },
   ],
+  [{ href: "/simulator", label: "Simulator" }],
 ];
 
 // Pages that read `?portfolio=` — the param is carried across them so a
@@ -67,18 +67,19 @@ function NavTabs({ portfolioId }: { portfolioId: string | null }) {
           {group.map((tab) => {
             const active = isTabActive(pathname, tab.href);
             return (
-              <Link
+              <PlanLink
                 key={tab.href}
                 href={hrefFor(tab.href)}
+                aria-current={active ? "page" : undefined}
                 className={cn(
-                  "px-4 h-8 inline-flex items-center font-mono uppercase text-chrome tracking-[0.1em] transition-colors duration-[80ms]",
+                  "px-2 lg:px-4 h-8 inline-flex items-center font-mono uppercase text-chrome tracking-[0.1em] transition-colors duration-[80ms]",
                   active
                     ? "text-cyan border-b-2 border-cyan -mb-px"
                     : "text-ink-2 hover:text-ink",
                 )}
               >
                 {tab.label}
-              </Link>
+              </PlanLink>
             );
           })}
         </div>
@@ -124,7 +125,7 @@ export function Masthead() {
   return (
     <header className="sticky top-0 z-40 w-full border-b border-rule bg-bg">
       {/* Row 1 — 40px */}
-      <div className="flex h-10 items-stretch bg-bg-1 border-b border-rule">
+      <div className="flex min-h-10 flex-wrap items-stretch bg-bg-1 border-b border-rule">
         {/* Brand */}
         <div className="flex items-center gap-2 px-3">
           <span
@@ -140,7 +141,7 @@ export function Masthead() {
         <div className="flex-1 border-l border-rule" />
 
         {/* Live */}
-        <div className="flex items-center gap-2 px-3 border-l border-rule">
+        <div className="order-last flex w-full items-center gap-2 px-3 border-l border-rule sm:order-none sm:w-auto">
           <LiveDot level={mounted ? valuation.level : "disconnected"} />
           <span className="font-mono uppercase text-chrome tracking-[0.06em] text-ink-2">
             {valuationLabel}
@@ -187,11 +188,14 @@ export function Masthead() {
             <span aria-hidden className="text-[14px] leading-none">⋮</span>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" sideOffset={4}>
-            <DropdownMenuItem onClick={() => router.push("/account")}>
+            <DropdownMenuItem onClick={async () => {
+              if (await flushPlanChanges() !== false) router.push("/account");
+            }}>
               Account settings
             </DropdownMenuItem>
             <DropdownMenuItem
               onClick={async () => {
+                if (await flushPlanChanges() === false) return;
                 try {
                   await fetch("/auth/logout", {
                     method: "POST",
@@ -208,9 +212,7 @@ export function Masthead() {
         </DropdownMenu>
       </div>
 
-      {/* Row 2 — 32px. Scrolls horizontally on phones (7 tabs ≈ 770px);
-          md:overflow-visible restores the active tab's -mb-px underline overlap. */}
-      <nav className="flex h-8 items-stretch bg-bg-1 border-b border-rule overflow-x-auto overflow-y-hidden md:overflow-visible">
+      <nav aria-label="Portfolio" className="flex flex-wrap items-stretch bg-bg-1 border-b border-rule">
         <Suspense fallback={<NavTabs portfolioId={null} />}>
           <NavTabsWithParams />
         </Suspense>

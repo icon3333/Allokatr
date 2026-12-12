@@ -77,7 +77,8 @@ export function useBuilder() {
 
   // Debounced persist — partial updates are serialized into the persisted
   // string fields and merged into the shared hook's accumulated state.
-  const { persistState, hydrate, isSaving } =
+  const [suggested, setSuggested] = useState(false);
+  const { persistState, hydrate, isSaving, saveFailed, retry } =
     usePagePersistence<BuilderPersistedState>("builder");
 
   const save = useCallback(
@@ -91,8 +92,10 @@ export function useBuilder() {
       const partial: Partial<BuilderPersistedState> = {};
       if (updates.budget) partial.budgetData = JSON.stringify(updates.budget);
       if (updates.rules) partial.rules = JSON.stringify(updates.rules);
-      if (updates.portfolios)
+      if (updates.portfolios) {
+        setSuggested(false);
         partial.portfolios = JSON.stringify(stripRuntimeFields(updates.portfolios));
+      }
       if (updates.expandedPortfolios)
         partial.expandedPortfolios = JSON.stringify(updates.expandedPortfolios);
       if (updates.sortOptions)
@@ -472,9 +475,7 @@ export function useBuilder() {
           apiFetch<PortfolioMetrics>("/portfolio_metrics").catch(
             () => DEFAULT_METRICS
           ),
-          apiFetch<BuilderPersistedState>("/state?page=builder").catch(
-            () => ({} as BuilderPersistedState)
-          ),
+          apiFetch<BuilderPersistedState>("/state?page=builder"),
         ]);
 
         if (cancelled) return;
@@ -534,6 +535,7 @@ export function useBuilder() {
           );
         } else {
           // First-time: distribute evenly
+          setSuggested(validPortfolios.length > 0);
           const evenAlloc =
             validPortfolios.length > 0
               ? parseFloat((100 / validPortfolios.length).toFixed(2))
@@ -611,6 +613,10 @@ export function useBuilder() {
     isLoading,
     error,
     isSaving,
+    saveFailed,
+    retry,
+    suggested,
+    acceptSuggestion: () => save({ portfolios }),
     budget,
     setBudgetField,
     populateAlreadyInvested,
