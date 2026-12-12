@@ -120,9 +120,9 @@ def check_csv(page):
     open_dialog = page.get_by_role("button", name="Import CSV")
     open_dialog.click()
     file = page.get_by_label("CSV file", exact=False)
-    file.focus()
+    expect(file).to_be_visible()
     with page.expect_file_chooser() as chooser:
-        page.keyboard.press("Enter")
+        file.press("Enter")
     chooser.value.set_files({
         "name": "sample.csv", "mimeType": "text/csv",
         "buffer": b"date;price;shares;type;holdingname;identifier\n01.07.2026;10;1;buy;Example;EXAMPLE\n",
