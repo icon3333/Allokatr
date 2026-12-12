@@ -16,7 +16,7 @@ import {
 } from "@/lib/simulator-persistence";
 import {
   applyPositionsToBuilderPortfolios,
-  type AppliedPosition,
+  computeAppliedPositions,
 } from "@/lib/apply-to-plan";
 import { useSimulationAutosave } from "@/hooks/use-simulation-autosave";
 import { usePagePersistence } from "@/hooks/use-page-persistence";
@@ -24,7 +24,7 @@ import {
   generateItemId,
   normalizeLabel,
   recalculateAllPercentageItems,
-  recalculatePercentageItem,
+  editOverlayAmount,
   ensureItemPercentages,
   onTotalAmountChanged,
   calculateCombinedAllocations,
@@ -194,7 +194,7 @@ export function useSimulator() {
   // =========================================================================
 
   const populateFromSimulation = useCallback(
-    (simulation: SimulationFull, silent: boolean) => {
+    (simulation: SimulationFull, silent: boolean, baseline = portfolioDataRef.current) => {
       setCurrentSimulationId(simulation.id);
       setCurrentSimulationName(simulation.name);
       setCurrentSimulationType(simulation.type);
@@ -208,6 +208,8 @@ export function useSimulator() {
           loadedItems,
           simulation.total_amount || 0
         );
+      } else {
+        loadedItems = recalculateAllPercentageItems(loadedItems, baseline, simulation.type);
       }
       setItems(loadedItems);
 
@@ -319,22 +321,7 @@ export function useSimulator() {
             }>(`/simulator/simulations/${targetSimId}`);
 
             if (!cancelled && res.success) {
-              const sim = res.data.simulation;
-              populateFromSimulation(sim, true);
-
-              // If overlay, recalculate with baseline
-              if (initMode === "overlay" && baseline) {
-                const recalced = recalculateAllPercentageItems(
-                  sim.items || [],
-                  baseline,
-                  initMode
-                );
-                setItems(
-                  sim.type === "portfolio"
-                    ? ensureItemPercentages(sim.items || [], sim.total_amount || 0)
-                    : recalced
-                );
-              }
+              populateFromSimulation(res.data.simulation, true, baseline);
             }
           } catch {
             // Silently fail on auto-restore
@@ -582,6 +569,9 @@ export function useSimulator() {
       setItems((prev) =>
         prev.map((item) => {
           if (item.id !== id) return item;
+          if (mode === "overlay") {
+            return editOverlayAmount(item, field, rawValue, portfolioData);
+          }
 
           if (field === "value") {
             // EUR changed → derive %
@@ -590,14 +580,10 @@ export function useSimulator() {
             return { ...item, value: rawValue, targetPercent: pct };
           } else {
             // % changed
-            if (mode === "portfolio" && totalAmount > 0) {
+            if (totalAmount > 0) {
               // Sandbox: derive EUR from %
               const eur = deriveEurFromPercent(rawValue, totalAmount);
               return { ...item, targetPercent: rawValue, value: eur };
-            } else if (mode === "overlay") {
-              // Overlay: recalculate via formula
-              const updated = { ...item, targetPercent: rawValue };
-              return recalculatePercentageItem(updated, portfolioData, mode);
             }
             return { ...item, targetPercent: rawValue };
           }
@@ -655,7 +641,9 @@ export function useSimulator() {
           setCurrentSimulationName(sim.name);
           setCurrentSimulationType(sim.type);
           await fetchSimulations();
-          persistSelection();
+          persistSelection({
+            [mode === "portfolio" ? "portfolioSimulationId" : "overlaySimulationId"]: sim.id,
+          });
           toast.success(`Saved "${name}"`);
           return true;
         } else {
@@ -767,7 +755,7 @@ export function useSimulator() {
           const sim = res.data.simulation;
           populateFromSimulation(sim, true);
           await fetchSimulations();
-          persistSelection();
+          persistSelection({ portfolioSimulationId: sim.id });
           const posCount = (sim.items || []).length;
           toast.success(
             `Cloned "${sim.cloned_from_name}" (${posCount} positions)`
@@ -790,8 +778,17 @@ export function useSimulator() {
   // =========================================================================
 
   const applyToPlan = useCallback(
-    async (targetPortfolioId: number, applied: AppliedPosition[]) => {
+    async (targetPortfolioId: number) => {
       try {
+        const { data } = await apiFetch<{ data: PortfolioData }>(
+          `/simulator/portfolio-allocations?scope=portfolio&portfolio_id=${targetPortfolioId}`,
+          { noStore: true }
+        );
+        const { applied, unsupported } = computeAppliedPositions(items, data.positions);
+        if (!applied.length) {
+          toast.error(`Plan unchanged. Each position must match one distinct holding in this portfolio: ${unsupported.join(", ")}`);
+          return false;
+        }
         // Fresh read — this state is about to be overwritten wholesale.
         const builderState = await apiFetch<Record<string, string>>(
           "/state?page=builder",
@@ -826,7 +823,7 @@ export function useSimulator() {
         return false;
       }
     },
-    []
+    [items]
   );
 
   // =========================================================================
@@ -861,10 +858,9 @@ export function useSimulator() {
     [mode, totalAmount, items]
   );
 
-  const globalTotal = useMemo(
-    () => getGlobalTotal(mode, totalAmount, items, portfolios),
-    [mode, totalAmount, items, portfolios]
-  );
+  const globalTotal = mode === "overlay" && scope === "portfolio"
+    ? getGlobalTotal(portfolioData?.cash ?? 0, items, portfolios)
+    : combinedAllocations.combinedTotal;
 
   // =========================================================================
   // Return

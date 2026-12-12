@@ -34,7 +34,7 @@ def builder_investment_targets():
             return jsonify({
                 'success': False,
                 'error': 'no_builder_data',
-                'message': 'No allocation targets configured. Please set up your budget in the Builder page.'
+                'message': 'No allocation targets configured. Set up your budget in Plan.'
             }), 404
 
         # Validate completeness
@@ -50,7 +50,7 @@ def builder_investment_targets():
             return jsonify({
                 'success': False,
                 'error': 'incomplete_builder_data',
-                'message': f'Builder configuration incomplete. Missing: {", ".join(missing_fields)}.',
+                'message': f'Plan configuration incomplete. Missing: {", ".join(missing_fields)}.',
                 'missingFields': missing_fields,
                 'partialData': targets  # Include partial data for UI flexibility
             }), 400

@@ -10,13 +10,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { PageHeader } from "@/components/shell/page-header";
 import { useMonthlyReview } from "@/hooks/use-monthly-review";
-import { firstUndecidedActionKey, groupReviewPresentation } from "@/lib/monthly-review-calc";
+import { apiFetch } from "@/lib/api";
+import { firstUndecidedActionKey, groupReviewPresentation, reviewActionValues, reviewBlocked } from "@/lib/monthly-review-calc";
 import { serializeReviewCsv } from "@/lib/monthly-review-export";
 import type {
   MonthlyReview,
   ReviewAction,
   ReviewCapitalMode,
   ReviewDecision,
+  ReviewResponse,
 } from "@/types/monthly-review";
 
 const EUR = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
@@ -42,20 +44,79 @@ function Stat({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
+function ReviewChanges({ payload }: { payload: MonthlyReview["payload"] }) {
+  const { comparison, reconciliation } = payload;
+  const groups = [
+    ["Added", comparison.added],
+    ["Closed", comparison.closed],
+    ["Check identity", comparison.ambiguous ?? []],
+    ["Renamed", comparison.renamed],
+    ["Moved", comparison.moved],
+    ["Shares", comparison.share_changes],
+    ["Value", comparison.value_changes],
+    ["Allocation", comparison.allocation_changes],
+  ] as const;
+  return (
+    <div className="mt-4 space-y-3 break-words text-sm">
+      {groups.map(([label, changes]) => {
+        const format = (value: string | number | null | undefined) => {
+          if (typeof value !== "number") return value || "—";
+          if (label === "Value") return EUR.format(value);
+          return NUMBER.format(value) + (label === "Allocation" ? "%" : "");
+        };
+        return changes.length > 0 && (
+          <div key={label}>
+            <h3 className="font-semibold">{label}</h3>
+            <ul>{changes.map((item, index) => (
+              <li key={index}>
+                {[item.name, item.identifier, item.portfolio].filter(Boolean).join(" · ") || "Unknown holding"}
+                {"from" in item && `: ${format(item.from)} → ${format(item.to)}`}
+              </li>
+            ))}</ul>
+          </div>
+        );
+      })}
+      {(["new_breaches", "resolved_breaches"] as const).map((field) => (
+        comparison[field].length > 0 && <div key={field}>
+          <h3 className="font-semibold">{field === "new_breaches" ? "New breaches" : "Resolved breaches"}</h3>
+          <ul>{comparison[field].map((item) => (
+            <li key={item.key}>{item.name} · {item.kind} · {NUMBER.format(item.percentage)}% vs {NUMBER.format(item.limit)}%</li>
+          ))}</ul>
+        </div>
+      ))}
+      {reconciliation.items.length > 0 && <div>
+        <h3 className="font-semibold">Previous decisions · advisory</h3>
+        <ul>{reconciliation.items.map((item) => (
+          <li key={item.action_key} className="mt-1">
+            {[item.security, item.identifier, item.portfolio, item.side, item.decision].filter(Boolean).join(" · ")}
+            {": "}<strong>{item.status}</strong>
+            {item.reason && ` — ${item.reason.replaceAll("_", " ")}; confirm manually`}
+            {item.expected_units != null && item.observed_units != null &&
+              ` · ${NUMBER.format(item.observed_units)} of ${NUMBER.format(item.expected_units)} units`}
+          </li>
+        ))}</ul>
+      </div>}
+    </div>
+  );
+}
+
 function ActionCard({
   action,
   index,
   readOnly,
   saving,
+  blocked,
   onSave,
 }: {
   action: ReviewAction;
   index: number;
   readOnly: boolean;
   saving: boolean;
+  blocked: boolean;
   onSave: (decision: Exclude<ReviewDecision, "undecided">, adjustedAmount?: number, note?: string) => Promise<unknown>;
 }) {
   const [note, setNote] = useState(action.note ?? "");
+  const { amount, units, allocation, price } = reviewActionValues(action);
   const [adjusted, setAdjusted] = useState(String(action.adjusted_amount ?? action.amount_eur));
   const decisions: Exclude<ReviewDecision, "undecided">[] = ["accepted", "adjusted", "deferred", "dismissed"];
 
@@ -69,10 +130,12 @@ function ActionCard({
           </p>
         </div>
         <div className="text-right font-mono">
-          <p className={action.side === "sell" ? "text-red" : "text-cyan"}>{EUR.format(action.amount_eur)}</p>
+          <p className={action.side === "sell" ? "text-red" : "text-cyan"}>{amount == null ? "Amount unavailable" : EUR.format(amount)}</p>
           <p className="text-micro text-ink-2">
-            {action.estimated_units == null ? "Units unavailable" : `Est. ${NUMBER.format(action.estimated_units)} units`}
+            {units == null ? "Units unavailable" : `Est. ${NUMBER.format(units)} units`}
           </p>
+          <p className="text-xs text-ink-2">Snapshot: {price == null ? "—" : `€${NUMBER.format(price)}`} · {action.snapshot_price_time ?? "Time unavailable"}</p>
+          {allocation != null && <p className="text-xs">After saved trades: {NUMBER.format(allocation)}% of portfolio</p>}
         </div>
       </div>
 
@@ -87,6 +150,7 @@ function ActionCard({
               size="sm"
               variant={action.decision === decision ? "default" : "outline"}
               aria-pressed={action.decision === decision}
+              disabled={blocked && (decision === "accepted" || decision === "adjusted")}
               onClick={() => {
                 const amount = decision === "adjusted" ? Number(adjusted) : undefined;
                 void onSave(decision, amount, note).catch(() => undefined);
@@ -103,6 +167,7 @@ function ActionCard({
             <Input
               className="mt-1"
               type="number"
+              disabled={blocked}
               min="0"
               step="0.01"
               value={adjusted}
@@ -122,6 +187,7 @@ function ActionCard({
             <Button
               type="button"
               variant="outline"
+              disabled={blocked && (action.decision === "accepted" || action.decision === "adjusted")}
               onClick={() => void onSave(
                 action.decision as Exclude<ReviewDecision, "undecided">,
                 action.decision === "adjusted" ? Number(adjusted) : undefined,
@@ -152,6 +218,8 @@ function ReviewWorkspace({
   const [completionMessage, setCompletionMessage] = useState("");
   const readOnly = review.status === "completed";
   const payload = review.payload;
+  const blocked = reviewBlocked(payload.snapshot.readiness.blocking, payload.inputs.readiness_override);
+  const [exporting, setExporting] = useState(false);
   const grouped = useMemo(
     () => groupReviewPresentation({
       breaches: payload.snapshot.breaches ?? [],
@@ -161,9 +229,19 @@ function ReviewWorkspace({
     [payload],
   );
 
-  const download = () => {
+  const download = async () => {
+    setExporting(true);
     try {
-      const csv = serializeReviewCsv(payload.recommendations.actions);
+      if (!readOnly) {
+        const latest = await apiFetch<ReviewResponse>(`/monthly-reviews/${review.id}`, { noStore: true });
+        if (latest.data.review.version !== review.version) {
+          throw new Error("Review changed. Reload before exporting.");
+        }
+      }
+      const csv = serializeReviewCsv({
+        id: review.id, actions: payload.recommendations.actions,
+        blocking: payload.snapshot.readiness.blocking, readiness_override: payload.inputs.readiness_override,
+      });
       const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
       const anchor = document.createElement("a");
       anchor.href = url;
@@ -173,6 +251,8 @@ function ReviewWorkspace({
       setCompletionMessage("Persisted decisions exported as CSV");
     } catch (caught) {
       setCompletionMessage(caught instanceof Error ? caught.message : "CSV export failed");
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -207,11 +287,18 @@ function ReviewWorkspace({
           <div>
             <h3 className="font-semibold">Import receipt</h3>
             {receipt ? (
-              <dl className="mt-2 grid grid-cols-2 gap-3">
-                {Object.entries(receipt).filter(([, value]) => ["string", "number", "boolean"].includes(typeof value)).slice(0, 8).map(([key, value]) => (
-                  <Stat key={key} label={key.replaceAll("_", " ")} value={String(value)} />
+              <>
+                <dl className="mt-2 grid grid-cols-2 gap-3">
+                  {Object.entries({ ...receipt, ...receipt.counts as Record<string, number> })
+                    .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value))
+                    .map(([key, value]) => (
+                      <Stat key={key} label={key.replaceAll("_", " ")} value={String(value)} />
+                    ))}
+                </dl>
+                {Array.isArray(receipt.warnings) && receipt.warnings.map((message, index) => (
+                  <p className="mt-2 text-sm text-amber" key={index}>{String(message)}</p>
                 ))}
-              </dl>
+              </>
             ) : <p className="mt-2 text-sm text-ink-2">Draft created without an import receipt.</p>}
           </div>
           <div>
@@ -229,7 +316,7 @@ function ReviewWorkspace({
                 <input
                   type="checkbox"
                   checked={payload.inputs.readiness_override}
-                  disabled={readOnly || isSaving}
+                  disabled={readOnly || isSaving || exporting}
                   onChange={(event) => void onSave({ readiness_override: event.target.checked }).catch(() => undefined)}
                 />
                 I reviewed these blockers and explicitly override them for this frozen estimate.
@@ -254,9 +341,7 @@ function ReviewWorkspace({
             <Stat label="Rules / targets" value={`${comparison.rules_changed ? "rules " : ""}${comparison.targets_changed ? "targets" : ""}`.trim() || "unchanged"} />
           </dl>
         )}
-        {payload.reconciliation.items.length > 0 && (
-          <p className="mt-3 text-sm">{payload.reconciliation.items.length} prior action reconciliation item(s).</p>
-        )}
+        {!comparison.baseline && <ReviewChanges payload={payload} />}
         <p className="mt-3 text-xs text-ink-2">{comparison.disclaimer}</p>
       </Section>
 
@@ -302,6 +387,8 @@ function ReviewWorkspace({
       </Section>
 
       <Section title="Ranked actions">
+        {blocked && <p className="mb-3 text-sm text-amber">Save a readiness override above to accept, adjust, complete or export.</p>}
+        {!readOnly && <p className="mb-3 text-sm">Save funding sales before purchases. Reduce purchases before removing a funding sale.</p>}
         <div className="mb-3 flex flex-wrap gap-3 font-mono text-micro uppercase text-ink-2">
           {Object.entries(grouped.decisions).map(([decision, count]) => <span key={decision}>{decision}: {count}</span>)}
         </div>
@@ -314,6 +401,7 @@ function ReviewWorkspace({
                 index={index}
                 readOnly={readOnly}
                 saving={isSaving}
+                blocked={blocked}
                 onSave={(decision, adjustedAmount, note) => onSave({ action_decision: { key: action.key, decision, adjusted_amount: adjustedAmount, note } })}
               />
             ))}
@@ -322,12 +410,13 @@ function ReviewWorkspace({
       </Section>
 
       <Section title="Cash reconciliation">
+        {payload.inputs.mode === "existing-only" && <p className="mb-3 text-sm">Only saved sales fund purchases. Account cash and contributions are excluded.</p>}
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           <Stat label="Current cash" value={EUR.format(grouped.cash.current_cash)} />
           <Stat label="Contribution" value={EUR.format(grouped.cash.contribution)} />
           <Stat label="Accepted sales" value={EUR.format(grouped.cash.accepted_sales)} />
           <Stat label="Accepted buys" value={EUR.format(grouped.cash.accepted_buys)} />
-          <Stat label="Remaining cash" value={EUR.format(grouped.cash.remaining_cash)} />
+          <Stat label="Remaining budget" value={EUR.format(grouped.cash.remaining_cash)} />
         </dl>
       </Section>
 
@@ -340,8 +429,8 @@ function ReviewWorkspace({
 
       <Section title="Complete and export">
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" disabled={isSaving} onClick={download}>Export persisted decisions</Button>
-          {!readOnly && <Button type="button" disabled={isSaving} onClick={() => void complete()}>Complete review</Button>}
+          <Button type="button" variant="outline" disabled={isSaving || blocked || exporting} onClick={download}>Export persisted decisions</Button>
+          {!readOnly && <Button type="button" disabled={isSaving || blocked || exporting} onClick={() => void complete()}>Complete review</Button>}
         </div>
         <p className="mt-3 text-xs text-ink-2">All amounts and units are point-in-time estimates, not trading, tax, or accounting instructions.</p>
         <p className="sr-only" role="status" aria-live="polite">{completionMessage}</p>
@@ -381,7 +470,7 @@ function ReviewPageInner() {
   const review = reviewState.review;
   return (
     <div className="space-y-5">
-      <PageHeader title="Monthly review" showPortfolioPicker={false} right={<span className="font-mono text-chrome uppercase text-ink-2">{review.period} · {review.status} · v{review.version}</span>} />
+      <PageHeader title="Monthly review" showPortfolioPicker={false} right={<span className="font-mono text-chrome uppercase text-ink-2">#{review.id} · {review.period} · {review.status} · v{review.version}</span>} />
       <div className="flex flex-wrap items-end justify-between gap-3 border border-rule bg-bg-1 p-3">
         <label className="min-w-[260px] font-mono text-micro uppercase text-ink-2">
           Review history

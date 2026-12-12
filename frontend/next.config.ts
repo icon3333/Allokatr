@@ -24,6 +24,10 @@ const nextConfig: NextConfig = {
         destination: "http://localhost:8065/api/accounts",
       },
       {
+        source: "/auth/create",
+        destination: "http://localhost:8065/account/create",
+      },
+      {
         source: "/auth/select/:id",
         destination: "http://localhost:8065/api/select_account/:id",
       },

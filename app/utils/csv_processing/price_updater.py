@@ -4,7 +4,7 @@ Handles batch price updates from CSV or external APIs.
 """
 
 import logging
-from typing import List, Set
+from typing import List
 from app.db_manager import query_db
 from app.utils.db_utils import update_price_in_db
 from app.utils.yfinance_utils import get_isin_data
@@ -28,21 +28,14 @@ def update_prices_from_csv(
     Returns:
         List[str]: Identifiers that failed to update
     """
-    # Get all identifiers for companies to update
-    all_identifiers = set()
+    # Read final identifiers (including protected overrides) in one account lookup.
+    names = set(positions_to_update)
+    all_identifiers = {
+        row['identifier'] for row in query_db(
+            'SELECT name, identifier FROM companies WHERE account_id = ?', [account_id]
+        ) if row['name'] in names and row['identifier']
+    }
     failed_prices = []
-
-    for company_name in positions_to_update:
-        company = query_db(
-            'SELECT id, identifier FROM companies WHERE name = ? AND account_id = ?',
-            [company_name, account_id],
-            one=True
-        )
-        if company and company['identifier']:
-            all_identifiers.add(company['identifier'])
-            logger.debug(f"Found identifier for {company_name}: {company['identifier']}")
-        else:
-            logger.debug(f"No identifier found for company: {company_name}")
 
     if not all_identifiers:
         logger.info("No identifiers found for price updates")
@@ -58,11 +51,9 @@ def update_prices_from_csv(
         processed_identifiers += 1
 
         if progress_callback:
-            # Calculate progress: (api_calls_completed / total_api_calls) * 100%
-            progress_percentage = int((processed_identifiers / total_identifiers) * 100)
             progress_callback(
-                processed_identifiers,
-                total_identifiers,
+                80 + (processed_identifiers - 1) * 20 // total_identifiers,
+                100,
                 f"API call {processed_identifiers}/{total_identifiers}: Fetching {identifier[:20]}...",
                 "processing"
             )

@@ -44,20 +44,13 @@ function notifyMutation(path: string) {
   for (const listener of mutationListeners) listener();
 }
 
-// Bumped on every cache clear so GETs that were already in flight don't
-// re-seed the cache with pre-write data when they land.
-let cacheEpoch = 0;
-
 /** Drop cached GET responses; with `prefix`, only those whose path starts with it. */
 export function clearApiCache(prefix = "") {
-  cacheEpoch++;
-  if (!prefix) {
-    cache.clear();
-    return;
-  }
   const urlPrefix = `${API_BASE}${prefix}`;
-  for (const key of cache.keys()) {
-    if (key.startsWith(urlPrefix)) cache.delete(key);
+  for (const store of [cache, inflight]) {
+    for (const key of store.keys()) {
+      if (key.startsWith(urlPrefix)) store.delete(key);
+    }
   }
 }
 
@@ -94,8 +87,8 @@ export async function apiFetch<T>(path: string, options?: ApiFetchOptions): Prom
   const url = `${API_BASE}${path}`;
 
   if (method !== "GET") {
-    clearApiCache(uiStateWritePrefix(path));
     const data = await doFetch<T>(url, init);
+    clearApiCache(uiStateWritePrefix(path));
     notifyMutation(path);
     return data;
   }
@@ -112,21 +105,19 @@ export async function apiFetch<T>(path: string, options?: ApiFetchOptions): Prom
     }
   }
 
-  const epochAtStart = cacheEpoch;
   const promise = doFetch<T>(url, noStore ? { ...init, cache: "no-store" } : init);
   inflight.set(url, promise);
 
   try {
     const data = await promise;
     Object.freeze(data);
-    // Skip caching if a write cleared the cache mid-flight — this response
-    // may predate that write.
-    if (cacheEpoch === epochAtStart) {
+    // Only the latest request still owned by this key may publish a result.
+    if (inflight.get(url) === promise) {
       cache.set(url, { data, ts: Date.now() });
     }
     return data as T;
   } catch (e) {
-    cache.delete(url);
+    if (inflight.get(url) === promise) cache.delete(url);
     throw e;
   } finally {
     // A noStore request may have replaced this key with a newer in-flight

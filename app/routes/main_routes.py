@@ -13,6 +13,9 @@ def api_accounts():
     accounts = query_db(
         'SELECT id, username FROM accounts ORDER BY username')
     current = session.get('account_id')
+    if current is not None and not any(a['id'] == current for a in accounts):
+        session.clear()
+        current = None
     return jsonify({
         'accounts': [dict(a) for a in accounts] if accounts else [],
         'current_account_id': current,

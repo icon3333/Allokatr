@@ -1,360 +1,223 @@
-"""Capital-mode rebalancing engine.
-
-Single implementation of the three capital modes (existing-only, new-only,
-new-with-sells) at portfolio and position level. Ported 1:1 from the former
-frontend/src/lib/rebalancer-calc.ts so the numbers users saw don't change;
-the vitest suite for that module lives on as tests/test_rebalance_service.py.
-
-Pure functions over the dict tree produced by allocation_service — no Flask,
-no DB.
-"""
-import math
-from typing import Any, Dict, List
+"""Capital plans for Plan and Review. Allocate in cents; expose amounts in EUR."""
+from decimal import Decimal, ROUND_HALF_UP
+from fractions import Fraction
 
 VALID_MODES = ('existing-only', 'new-only', 'new-with-sells')
 
 
-def _js_round(x: float) -> int:
-    """JS Math.round (half away from zero for positives) — not banker's."""
-    return int(math.floor(x + 0.5))
+def _cents(value):
+    return int((Decimal(str(value or 0)) * 100).to_integral_value(rounding=ROUND_HALF_UP))
 
 
-def calculate_rebalancing(portfolios: List[Dict[str, Any]], mode: str,
-                          investment_amount: float) -> List[Dict[str, Any]]:
-    """Portfolio-level rebalancing: target values, discrepancies, actions.
-
-    Returns new dicts (shallow copies of the inputs plus targetValue /
-    discrepancy / action); portfolios with targetWeight <= 0 are dropped.
-    """
-    filtered = [p for p in portfolios if (p.get('targetWeight') or 0) > 0]
-    if not filtered:
-        return []
-
-    total_current_value = sum((p.get('currentValue') or 0) for p in filtered)
-    new_total_value = (
-        total_current_value if mode == 'existing-only'
-        else total_current_value + investment_amount
-    )
-    total_target_weight = sum((p.get('targetWeight') or 0) for p in filtered)
-
-    result = []
-    for p in filtered:
-        normalized_weight = (
-            (p.get('targetWeight') or 0) / total_target_weight * 100
-            if total_target_weight > 0 else 0
-        )
-        target_value = (normalized_weight / 100) * new_total_value
-        entry = dict(p)
-        entry['targetValue'] = target_value
-        entry['discrepancy'] = target_value - (p.get('currentValue') or 0)
-        entry['action'] = 0
-        result.append(entry)
-
-    _apply_rebalancing_actions(result, mode, investment_amount)
-    return result
+def _split(amount, weights):
+    """Largest remainder, with stable input order breaking ties."""
+    total = sum(weights)
+    if not total or not amount:
+        return [0] * len(weights)
+    shares = [Fraction(amount * w, total) for w in weights]
+    cents = [int(x) for x in shares]
+    order = sorted(range(len(weights)), key=lambda i: shares[i] - cents[i], reverse=True)
+    for i in order[:amount - sum(cents)]:
+        cents[i] += 1
+    return cents
 
 
-def _apply_rebalancing_actions(portfolios: List[Dict[str, Any]], mode: str,
-                               investment_amount: float) -> None:
+def calculate_rebalancing(portfolios, mode, investment_amount):
+    """Desired portfolio budgets before checking position-level feasibility."""
+    active = [dict(p) for p in portfolios if (p.get('targetWeight') or 0) > 0]
+    cash = 0 if mode == 'existing-only' else _cents(investment_amount)
+    current = [_cents(p['currentValue']) for p in active]
+    weights = [Fraction(str(p['targetWeight'])) for p in active]
+    targets = _split(sum(current) + cash, weights)
+    gaps = [target - value for target, value in zip(targets, current)]
+    budgets = _split(cash, [max(0, gap) for gap in gaps]) if mode == 'new-only' else gaps
+    total_weight = sum(weights)
+    for p, weight, target, gap, budget in zip(active, weights, targets, gaps, budgets):
+        p.update(targetValue=target / 100, discrepancy=gap / 100, action=budget / 100,
+                 targetWeight=float(100 * weight / total_weight))
+    return active
+
+
+def _position_targets(portfolio, positions, budget):
+    """Use frozen capped proportions, never normalize away an unfilled share."""
+    if portfolio.get('zeroTarget'):
+        return [0] * len(positions)
+    builder = {item.get('companyName'): item.get('weight') or 0
+               for item in portfolio.get('builderPositions') or []}
+    basis = portfolio.get('targetAllocation_portfolio')
+    constrained = any(p.get('targetValue') is not None for p in positions)
+    weights = []
+    for p in positions:
+        weight = p.get('constrainedWeight')
+        if weight is None:
+            if basis and p.get('targetValue') is not None:
+                # Snapshots captured before constrainedWeight was persisted.
+                weight = p['targetValue'] / basis * 100
+            elif basis is None and p.get('targetValue') is not None and budget:
+                weight = p['targetValue'] * 10000 / budget
+            else:
+                weight = p.get('targetAllocation') or builder.get(p.get('name'), 0)
+        weights.append(Fraction(str(max(0, weight))))
+
+    total = sum(weights)
+    if (constrained or 0 in weights) and total < 100:
+        # Include the unused share in rounding, not in the buy candidates.
+        weights.append(100 - total)
+    targets = _split(budget, weights)
+    for i, p in enumerate(positions):
+        cap = p.get('capWeight')
+        if cap is None and p.get('is_capped'):
+            cap = weights[i]
+        if cap is not None:
+            targets[i] = min(targets[i], budget * Fraction(str(cap)) // 100)
+    return targets[:len(positions)]
+
+
+def _distribute(positions, amount, sign):
+    shares = _split(amount, [abs(_cents(p['gap'])) for p in positions])
+    for p, share in zip(positions, shares):
+        p['action'] = sign * share / 100
+
+
+def _summarize(detail):
+    buys = sells = 0
+    for sector in detail['sectors']:
+        net = 0
+        for p in sector['positions']:
+            action = _cents(p['action'])
+            buys += max(0, action)
+            sells += max(0, -action)
+            net += action
+            p['valueAfter'] = (_cents(p['currentValue']) + action) / 100
+            p['remainingGap'] = (_cents(p['gap']) - action) / 100
+        sector['actionSum'] = net / 100
+        sector['valueAfterSum'] = (_cents(sector['currentValue']) + net) / 100
+    after = _cents(detail['totalCurrentValue']) + buys - sells
+    detail.update(totalBuys=buys / 100, totalSells=sells / 100,
+                  totalAction=(buys - sells) / 100, totalValueAfter=after / 100,
+                  remainingGap=(_cents(detail['portfolioTargetValue']) - after) / 100)
+
+
+def calculate_detailed_rebalancing(portfolio, portfolio_action_amount, mode):
+    """Propose trades within this portfolio's signed transfer budget."""
+    current = _cents(portfolio['currentValue'])
+    transfer = _cents(portfolio_action_amount)
+    budget = _cents(portfolio['targetValue']) if 'targetValue' in portfolio else current + transfer
+    sectors = [dict(s, positions=[dict(p) for p in s.get('positions') or []])
+               for s in portfolio.get('sectors') or []]
+    positions = [p for s in sectors for p in s['positions']]
+    targets = _position_targets(portfolio, positions, budget)
+    for p, target in zip(positions, targets):
+        value = _cents(p.get('currentValue'))
+        p.update(currentValue=value / 100, calculatedTargetValue=target / 100,
+                 targetValue=target / 100, gap=(target - value) / 100, action=0)
+        if 'constrained_target_value' in p:
+            p['constrained_target_value'] = target / 100
+            p['unconstrained_target_value'] = budget * p['targetAllocation'] / 10000
+
+    buys, sells = [], []
+    for sector in sectors:
+        rows = sector['positions']
+        value = sum(_cents(p['currentValue']) for p in rows)
+        target = sum(_cents(p['targetValue']) for p in rows)
+        sector.update(currentValue=value / 100, calculatedTargetValue=target / 100,
+                      targetValue=target / 100, targetAllocation=100 * target / budget if budget else 0)
+        for p in rows:
+            gap = p['gap']
+            if portfolio.get('zeroTarget'):
+                p['excludedReason'] = 'zero_target'
+                p['gap'] = 0
+            elif sector.get('isPlaceholder') or p.get('isPlaceholder'):
+                p['excludedReason'] = 'placeholder_target'
+            elif ('investment_type' in p and not p['investment_type']) or (
+                    'identifier' in p and not p['identifier']):
+                p['excludedReason'] = 'missing_position_data'
+            elif (p.get('targetAllocation') == 0 or p.get('capWeight') == 0) and not p['targetValue']:
+                p['excludedReason'] = 'zero_target'
+            elif not gap:
+                p['excludedReason'] = 'at_target'
+            elif gap > 0 and target <= value:
+                p['excludedReason'] = 'sector_above_target'
+            elif gap < 0 and mode == 'new-only':
+                p['excludedReason'] = 'at_or_above_target'
+            else:
+                (buys if gap > 0 else sells).append(p)
+
+    buy = sum(_cents(p['gap']) for p in buys)
+    sell = sum(-_cents(p['gap']) for p in sells)
     if mode == 'existing-only':
-        positive_gaps = []
-        negative_gaps = []
-        total_positive_gap = 0.0
-        total_negative_gap = 0.0
-
-        for p in portfolios:
-            if abs(p['discrepancy']) < 0.01:
-                p['action'] = 0
-            elif p['discrepancy'] > 0:
-                positive_gaps.append(p)
-                total_positive_gap += p['discrepancy']
-            else:
-                negative_gaps.append(p)
-                total_negative_gap += abs(p['discrepancy'])
-
-        rebalance_amount = min(total_positive_gap, total_negative_gap)
-
-        for p in positive_gaps:
-            p['action'] = (p['discrepancy'] / total_positive_gap) * rebalance_amount
-        for p in negative_gaps:
-            p['action'] = -1 * (abs(p['discrepancy']) / total_negative_gap) * rebalance_amount
-
-    elif mode == 'new-only':
-        total_gap = 0.0
-        eligible = []
-
-        for p in portfolios:
-            if p['discrepancy'] <= 0:
-                p['action'] = 0
-            else:
-                eligible.append(p)
-                total_gap += p['discrepancy']
-
-        if investment_amount > 0 and total_gap > 0:
-            for p in eligible:
-                p['action'] = (p['discrepancy'] / total_gap) * investment_amount
-
-    else:  # new-with-sells
-        for p in portfolios:
-            p['action'] = 0 if abs(p['discrepancy']) < 0.01 else p['discrepancy']
+        sell = min(sell, max(0, buy - transfer))
+    buy = min(buy, max(0, sell + transfer))
+    _distribute(buys, buy, 1)
+    _distribute(sells, sell, -1)
+    detail = dict(sectors=sectors, totalCurrentValue=current / 100,
+                  portfolioTargetValue=budget / 100,
+                  unassignedTarget=(budget - sum(targets)) / 100,
+                  shouldShowMissingPositions=any(s.get('isPlaceholder') for s in sectors))
+    _summarize(detail)
+    if portfolio.get('zeroTarget'):
+        detail['remainingGap'] = 0
+    return detail
 
 
-def calculate_detailed_rebalancing(portfolio: Dict[str, Any],
-                                   portfolio_action_amount: float,
-                                   mode: str) -> Dict[str, Any]:
-    """Position-level plan for one portfolio (the former 5-pass client algorithm).
+def _exclude_trades(portfolio, trade_exclusion):
+    detail = portfolio['detailed']
+    for sector in detail['sectors']:
+        for pos in sector['positions']:
+            if not pos['action']:
+                continue
+            reason = trade_exclusion(portfolio['name'], pos)
+            if reason:
+                pos.update(excludedReason=reason, skippedAction=pos['action'], action=0)
+    _summarize(detail)
 
-    Does not mutate the input; positions are cloned into the result.
-    """
-    total_current_value = portfolio.get('currentValue') or 0
-    portfolio_target_value = total_current_value + portfolio_action_amount
 
-    sectors = portfolio.get('sectors') or []
-    builder_positions = portfolio.get('builderPositions') or []
+def calculate_plan(portfolios, mode, investment_amount, *, trade_exclusion=None):
+    """Reconcile transfers across portfolios after caps and exclusions."""
+    # Round each holding once, so sector, portfolio and account totals agree.
+    inputs = []
+    for p in portfolios:
+        value = sum(_cents(pos.get('currentValue')) for s in p['sectors'] for pos in s['positions'])
+        inputs.append(dict(p, currentValue=value / 100))
+    active = calculate_rebalancing(inputs, mode, investment_amount)
+    inactive = [dict(p, targetValue=0, discrepancy=0, action=0, zeroTarget=True)
+                for p in inputs if (p.get('targetWeight') or 0) <= 0]
+    entries = active + inactive
+    for p in entries:
+        p['detailed'] = calculate_detailed_rebalancing(p, p['action'], mode)
 
-    builder_weight_map = {
-        bp['companyName']: (bp.get('weight') or 0)
-        for bp in builder_positions
-        if not bp.get('isPlaceholder') and bp.get('companyName')
-    }
-    placeholder_bp = next(
-        (bp for bp in builder_positions if bp.get('isPlaceholder')), None)
+    cash = 0 if mode == 'existing-only' else _cents(investment_amount)
+    _balance_transfers(active, cash, match_sales=mode == 'existing-only')
+    if trade_exclusion:
+        # A draft needs a frozen unit price. Skipped buys leave cash; skipped
+        # sales can no longer finance purchases elsewhere in the plan.
+        for p in active:
+            _exclude_trades(p, trade_exclusion)
+        _balance_transfers(active, cash, match_sales=False)
 
-    # === Pass 1: count positions and gather allocations ===
-    total_positions_count = 0
-    user_defined_count = 0
-    sum_user_defined = 0.0
+    for p in entries:
+        p['action'] = p['detailed']['totalAction']
+        p['remainingGap'] = p['detailed']['remainingGap']
+        p['sectors'] = p['detailed']['sectors']
+    buys = sum(_cents(p['detailed']['totalBuys']) for p in active)
+    sells = sum(_cents(p['detailed']['totalSells']) for p in active)
+    current = sum(_cents(p['currentValue']) for p in active)
+    summary = dict(totalCurrentValue=current / 100, totalBuys=buys / 100, totalSells=sells / 100,
+                   totalValueAfter=(current + buys - sells) / 100, unallocated=(cash + sells - buys) / 100)
+    return {'rebalanced': entries, 'summary': summary}
 
-    for sector in sectors:
-        positions = sector.get('positions') or []
-        if not positions:
-            continue
-        if sector.get('name') == 'Missing Positions':
-            ph = next((p for p in positions if p.get('isPlaceholder')), None)
-            if ph:
-                total_positions_count += ph.get('positionsRemaining') or 0
-        else:
-            for pos in positions:
-                total_positions_count += 1
-                if (pos.get('targetAllocation') or 0) > 0:
-                    user_defined_count += 1
-                    sum_user_defined += pos['targetAllocation']
 
-    if placeholder_bp:
-        default_allocation = placeholder_bp.get('weight') or 0
-    elif sum_user_defined < 100:
-        without_defined = total_positions_count - user_defined_count
-        default_allocation = (
-            (100 - sum_user_defined) / without_defined if without_defined > 0 else 0)
-    else:
-        default_allocation = 0
-
-    # === Pass 2: should the Missing Positions sector be shown? ===
-    should_show_missing_positions = False
-    missing_positions_sector = next(
-        (s for s in sectors
-         if s.get('name') == 'Missing Positions'
-         or any(p.get('isPlaceholder') for p in (s.get('positions') or []))),
-        None)
-
-    if missing_positions_sector:
-        real_bp = [bp for bp in builder_positions if not bp.get('isPlaceholder')]
-        total_real_weight = sum((bp.get('weight') or 0) for bp in real_bp)
-        effective_positions = (
-            portfolio.get('effectivePositions')
-            if portfolio.get('effectivePositions') is not None
-            else portfolio.get('minPositions') or 0
-        )
-        current_count = sum(
-            len(s.get('positions') or [])
-            for s in sectors if s.get('name') != 'Missing Positions')
-        should_show_missing_positions = (
-            current_count < effective_positions
-            and _js_round(total_real_weight) < 100
-        )
-
-    # === Pass 3: assign target allocations ===
-    total_target_allocation = 0.0
-    has_backend_constraints = False
-    working_sectors = []
-
-    for sector in sectors:
-        positions = sector.get('positions') or []
-        if not positions:
-            continue
-        if sector.get('name') == 'Missing Positions' and not should_show_missing_positions:
-            continue
-
-        cloned_positions = [dict(p) for p in positions]
-        working_sectors.append({
-            'name': sector.get('name'),
-            'positions': cloned_positions,
-            'isPlaceholder': sector.get('isPlaceholder'),
-            '_currentValue': 0.0,
-            '_targetAlloc': 0.0,
-            '_calcTargetValue': 0.0,
-        })
-
-        for pos in cloned_positions:
-            if pos.get('targetValue') is not None:
-                has_backend_constraints = True
-                backend_pct = (
-                    pos['targetValue'] / portfolio_target_value * 100
-                    if portfolio_target_value > 0 else 0)
-                total_target_allocation += backend_pct
-            else:
-                if not pos.get('targetAllocation') or pos['targetAllocation'] <= 0:
-                    pos['targetAllocation'] = builder_weight_map.get(
-                        pos.get('name'), default_allocation)
-                total_target_allocation += pos['targetAllocation']
-
-    norm_factor = (
-        100 / total_target_allocation
-        if not has_backend_constraints and total_target_allocation > 0 else 1)
-
-    # === Pass 4: normalize and calculate target values ===
-    for ws in working_sectors:
-        sector_current_value = 0.0
-        sector_target_alloc = 0.0
-
-        for pos in ws['positions']:
-            sector_current_value += pos.get('currentValue') or 0
-
-            if pos.get('targetValue') is not None:
-                pos['calculatedTargetValue'] = pos['targetValue']
-                backend_alloc = (
-                    pos['targetValue'] / portfolio_target_value * 100
-                    if portfolio_target_value > 0 else 0)
-                sector_target_alloc += backend_alloc
-            else:
-                normalized_alloc = pos['targetAllocation'] * norm_factor
-                sector_target_alloc += normalized_alloc
-                pos['calculatedTargetValue'] = (
-                    normalized_alloc / 100) * portfolio_target_value
-
-        ws['_currentValue'] = sector_current_value
-        ws['_targetAlloc'] = sector_target_alloc
-        ws['_calcTargetValue'] = (sector_target_alloc / 100) * portfolio_target_value
-
-    # === Pass 5: unified allocation distribution ===
-    positive_gaps = []
-    negative_gaps = []
-    total_positive_gap = 0.0
-    total_negative_gap = 0.0
-
-    for ws in working_sectors:
-        sector_gap = ws['_calcTargetValue'] - ws['_currentValue']
-
-        for pos in ws['positions']:
-            pos_current_value = pos.get('currentValue') or 0
-            pos_target_value = pos.get('calculatedTargetValue') or 0
-            pos_gap = pos_target_value - pos_current_value
-            pos['gap'] = pos_gap
-
-            if abs(pos_gap) < 0.01:
-                pos['excludedReason'] = 'at_target'
-                pos['action'] = 0
-                pos['valueAfter'] = pos_current_value
-            elif sector_gap <= 0 and pos_gap > 0:
-                pos['excludedReason'] = 'sector_above_target'
-                pos['action'] = 0
-                pos['valueAfter'] = pos_current_value
-            elif mode == 'new-only' and pos_gap <= 0:
-                pos['excludedReason'] = 'at_or_above_target'
-                pos['action'] = 0
-                pos['valueAfter'] = pos_current_value
-            elif mode in ('existing-only', 'new-with-sells'):
-                if pos_gap > 0:
-                    positive_gaps.append((pos, pos_gap))
-                    total_positive_gap += pos_gap
-                else:
-                    negative_gaps.append((pos, abs(pos_gap)))
-                    total_negative_gap += abs(pos_gap)
-            else:
-                # new-only with positive gap
-                positive_gaps.append((pos, pos_gap))
-                total_positive_gap += pos_gap
-
-    if mode == 'new-only':
-        if total_positive_gap > 0 and portfolio_action_amount > 0:
-            available = max(0, portfolio_action_amount)
-            for pos, gap in positive_gaps:
-                alloc = (gap / total_positive_gap) * available
-                pos['action'] = alloc
-                pos['valueAfter'] = (pos.get('currentValue') or 0) + alloc
-    elif mode == 'existing-only':
-        rebalance_amount = min(total_positive_gap, total_negative_gap)
-        if rebalance_amount > 0:
-            if total_positive_gap > 0:
-                for pos, gap in positive_gaps:
-                    alloc = (gap / total_positive_gap) * rebalance_amount
-                    pos['action'] = alloc
-                    pos['valueAfter'] = (pos.get('currentValue') or 0) + alloc
-            if total_negative_gap > 0:
-                for pos, gap in negative_gaps:
-                    alloc = (gap / total_negative_gap) * rebalance_amount
-                    pos['action'] = -alloc
-                    pos['valueAfter'] = (pos.get('currentValue') or 0) - alloc
-    else:  # new-with-sells
-        for pos, gap in positive_gaps:
-            pos['action'] = gap
-            pos['valueAfter'] = (pos.get('currentValue') or 0) + gap
-        for pos, gap in negative_gaps:
-            pos['action'] = -gap
-            pos['valueAfter'] = (pos.get('currentValue') or 0) - gap
-
-    for ws in working_sectors:
-        for pos in ws['positions']:
-            if 'action' not in pos:
-                pos['action'] = 0
-                pos['valueAfter'] = pos.get('currentValue') or 0
-
-    # Build result sectors
-    total_action = 0.0
-    total_value_after = 0.0
-    total_buys = 0.0
-    total_sells = 0.0
-    detailed_sectors = []
-
-    for ws in working_sectors:
-        action_sum = 0.0
-        value_after_sum = 0.0
-        sector_current_value = 0.0
-
-        for pos in ws['positions']:
-            act = pos.get('action') or 0
-            va = pos['valueAfter'] if pos.get('valueAfter') is not None else (
-                pos.get('currentValue') or 0)
-            action_sum += act
-            value_after_sum += va
-            sector_current_value += pos.get('currentValue') or 0
-
-            if act > 0.01:
-                total_buys += act
-            elif act < -0.01:
-                total_sells += abs(act)
-
-        total_action += action_sum
-        total_value_after += value_after_sum
-
-        detailed_sectors.append({
-            'name': ws['name'],
-            'positions': ws['positions'],
-            'currentValue': sector_current_value,
-            'targetAllocation': ws['_targetAlloc'],
-            'calculatedTargetValue': ws['_calcTargetValue'],
-            'actionSum': action_sum,
-            'valueAfterSum': value_after_sum,
-            'isPlaceholder': ws['isPlaceholder'],
-        })
-
-    return {
-        'sectors': detailed_sectors,
-        'shouldShowMissingPositions': should_show_missing_positions,
-        'portfolioTargetValue': portfolio_target_value,
-        'totalCurrentValue': total_current_value,
-        'totalAction': total_action,
-        'totalValueAfter': total_value_after,
-        'totalBuys': total_buys,
-        'totalSells': total_sells,
-    }
+def _balance_transfers(active, cash, *, match_sales):
+    net = sum(_cents(p['detailed']['totalAction']) for p in active)
+    # A blocked transfer must not cause an unfunded buy or an unnecessary
+    # existing-only sale. Preserve each portfolio's internally funded trades.
+    if net > cash or (match_sales and net < 0):
+        sign = 1 if net > cash else -1
+        transfers = [max(0, sign * _cents(p['detailed']['totalAction'])) for p in active]
+        for p, cut in zip(active, _split(abs(net - cash), transfers)):
+            if not cut:
+                continue
+            detail = p['detailed']
+            rows = [pos for s in detail['sectors'] for pos in s['positions'] if sign * pos['action'] > 0]
+            _distribute(rows, sum(abs(_cents(pos['action'])) for pos in rows) - cut, sign)
+            _summarize(detail)

@@ -7,6 +7,7 @@ Philosophy: Simple, clear operations for managing portfolio holdings.
 
 from typing import Dict, Optional, Any
 import logging
+from app.utils.financial_inputs import nonnegative_number
 from app.utils.text_normalization import normalize_sector, normalize_country
 
 logger = logging.getLogger(__name__)
@@ -50,8 +51,13 @@ class CompanyService:
         investment_type = data.get('investment_type')
         country = normalize_country(data.get('country'))
         shares = float(data.get('shares', 0))
-        total_value = data.get('total_value')
-        total_invested = data.get('total_invested')
+        try:
+            total_value = (nonnegative_number(data['total_value'], 'Total value')
+                           if data.get('total_value') is not None else None)
+            total_invested = (nonnegative_number(data['total_invested'], 'Total invested')
+                              if data.get('total_invested') is not None else None)
+        except ValueError as exc:
+            return {'success': False, 'error': str(exc)}
 
         # Validate investment_type if provided
         if investment_type and investment_type not in ('Stock', 'ETF', 'Crypto'):
@@ -90,12 +96,18 @@ class CompanyService:
                     'success': False,
                     'error': 'Total value is required when identifier is not provided or price lookup fails'
                 }
-            custom_total_value = float(total_value)
-            custom_price_eur = custom_total_value / shares if shares > 0 else 0
+            custom_total_value = total_value
+            try:
+                custom_price_eur = nonnegative_number(total_value / shares, 'Price per share')
+            except ValueError as exc:
+                return {'success': False, 'error': str(exc)}
         else:
             # Auto-populate total_invested for identifier-based stocks if not provided
             if total_invested is None and price_data and price_data.get('price_eur'):
-                total_invested = price_data['price_eur'] * shares
+                try:
+                    total_invested = nonnegative_number(price_data['price_eur'] * shares, 'Total invested')
+                except ValueError as exc:
+                    return {'success': False, 'error': str(exc)}
 
         # Use country from price data if not provided and available
         if not country and price_data:
@@ -171,7 +183,7 @@ class CompanyService:
         if shares is None:
             return {'valid': False, 'error': 'Shares is required'}
         try:
-            shares_float = float(shares)
+            shares_float = nonnegative_number(shares, 'Shares')
             if shares_float <= 0:
                 return {'valid': False, 'error': 'Shares must be greater than 0'}
         except (ValueError, TypeError):

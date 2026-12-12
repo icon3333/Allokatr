@@ -107,6 +107,7 @@ export function revalidateApiQuery(path: string): Promise<void> {
       else entry.error = message;
     })
     .finally(() => {
+      if (entry.promise !== promise) return;
       entry.promise = null;
       notify(entry);
     });
@@ -130,7 +131,12 @@ export function invalidateApiCache(prefix = ""): Promise<void> {
     // Any in-flight fetch for this key may predate the write — make sure its
     // late result is discarded rather than committed over post-write data.
     entry.epoch++;
-    if (entry.subscribers.size === 0) continue;
+    if (entry.subscribers.size === 0) {
+      // A remount must not dedupe into the request we just invalidated.
+      entry.promise = null;
+      entry.snapshot = snapshotOf(entry);
+      continue;
+    }
     // A fetch already in flight may predate the write that triggered this
     // invalidation — chain a fresh one behind it instead of deduping into it.
     refetches.push(

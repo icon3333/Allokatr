@@ -27,6 +27,10 @@ Bring your [Parqet](https://parqet.com) or [Interactive Brokers](https://www.int
 
 Import Parqet CSVs or IBKR Flex exports. Add unlisted holdings or off-exchange crypto manually, set custom values, or look up listed holdings via yfinance. Track uninvested cash separately or include it in allocation calculations.
 
+In **Enrich → Import CSV**, **Add or update** keeps missing holdings. **Replace broker holdings** removes missing or zero-share holdings from that broker only. Both protect manual positions. If price refresh fails after import, check the receipt in Review before retrying: your positions have already been saved.
+
+Use **Account → Export Data** to transfer one account. Import replaces the selected account's holdings, cash, settings, simulations and review history after a safety backup. Wait for any CSV job to finish first. The account name and shared quotes stay local. Older 1.0 files keep the destination cash but clear review history and price freshness. Keep a database backup for full recovery.
+
 ## Quick start
 
 Requires Python 3.11+ and Node.js 22.
@@ -68,8 +72,8 @@ Everything has sensible defaults — just run `python3 run.py` and it generates 
 | `FLASK_ENV` | `development` | `development` / `production` |
 | `APP_DATA_DIR` | `instance` | DB + backup location |
 | `PRICE_UPDATE_INTERVAL_HOURS` | `24` | Price refresh cadence |
-| `BACKUP_INTERVAL_HOURS` | `6` | Auto-backup cadence |
-| `MAX_BACKUP_FILES` | `10` | Backup retention |
+| `BACKUP_INTERVAL_HOURS` | `6` | Auto-backup cadence in whole hours (minimum 1) |
+| `MAX_BACKUP_FILES` | `10` | Snapshots retained per backup family (minimum 1) |
 
 ### Data & access
 

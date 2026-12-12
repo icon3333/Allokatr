@@ -1,7 +1,7 @@
 from flask import Flask, jsonify, request
 import logging
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from app.cache import cache
 
 def create_app(config_name=None):
@@ -128,7 +128,7 @@ def create_app(config_name=None):
     @app.after_request
     def _add_etag_and_cache_control(response):
         """
-        For GET JSON responses: attach ETag + `Cache-Control: private, max-age=30`
+        For GET JSON responses: attach ETag + `Cache-Control: private, no-cache`
         and return 304 if the client's `If-None-Match` matches.
 
         Pairs naturally with the existing `@cache.memoize` decorators on hot reads
@@ -145,7 +145,8 @@ def create_app(config_name=None):
             return response
 
         response.add_etag()
-        response.headers.setdefault('Cache-Control', 'private, max-age=30')
+        # A session change or mutation must revalidate even within the client TTL.
+        response.headers.setdefault('Cache-Control', 'private, no-cache')
         return response.make_conditional(request)
 
     @app.route('/health')
@@ -159,14 +160,14 @@ def create_app(config_name=None):
             # Only log health check failures, not successes (reduces log noise)
             return jsonify({
                 'status': 'healthy',
-                'timestamp': datetime.utcnow().isoformat(),
+                'timestamp': datetime.now(UTC).isoformat(),
                 'database': 'connected'
             }), 200
         except Exception as e:
             app.logger.error(f"Health check failed: {e}")
             return jsonify({
                 'status': 'unhealthy',
-                'timestamp': datetime.utcnow().isoformat(),
+                'timestamp': datetime.now(UTC).isoformat(),
                 'error': str(e)
             }), 503
 

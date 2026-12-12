@@ -191,7 +191,7 @@ export function AddPositionDialog({
               onValueChange={(v) => update("portfolio_id", v === "__none__" ? null : Number(v))}
             >
               <SelectTrigger className="text-sm">
-                <SelectValue placeholder="Select portfolio" />
+                <SelectValue>{portfolios.find((p) => p.id === form.portfolio_id)?.name ?? "None"}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="__none__">None</SelectItem>
@@ -224,7 +224,7 @@ export function AddPositionDialog({
                 onValueChange={(v) => update("investment_type", v === "__none__" ? null : (v as AddPositionForm["investment_type"]))}
               >
                 <SelectTrigger className="text-sm">
-                  <SelectValue />
+                  <SelectValue>{form.investment_type || "—"}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__none__">-</SelectItem>
@@ -243,7 +243,7 @@ export function AddPositionDialog({
                 onValueChange={(v) => { if (v) update("country", v === "__none__" ? "" : v); }}
               >
                 <SelectTrigger className="text-sm">
-                  <SelectValue />
+                  <SelectValue>{form.country || "—"}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__none__">-</SelectItem>

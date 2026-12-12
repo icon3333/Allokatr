@@ -11,13 +11,14 @@ export default function DashboardLayout({
 }) {
   return (
     <AnonymousModeProvider>
-      <AccountPicker />
-      <div className="min-h-screen flex flex-col">
-        <Masthead />
-        <main className="flex-1 min-w-0 p-7 max-w-[1200px] w-full mx-auto">
-          <ErrorBoundary>{children}</ErrorBoundary>
-        </main>
-      </div>
+      <AccountPicker>
+        <div className="min-h-screen flex flex-col">
+          <Masthead />
+          <main className="flex-1 min-w-0 p-7 max-w-[1200px] w-full mx-auto">
+            <ErrorBoundary>{children}</ErrorBoundary>
+          </main>
+        </div>
+      </AccountPicker>
       <Toaster />
     </AnonymousModeProvider>
   );

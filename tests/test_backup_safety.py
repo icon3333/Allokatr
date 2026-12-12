@@ -31,6 +31,43 @@ def backup_dir(app, tmp_path):
 
 
 class TestBackupDatabase:
+    def test_simultaneous_backups_are_distinct_and_leave_active_temps(self, app, db, backup_dir):
+        from concurrent.futures import ThreadPoolExecutor
+        from app.db_manager import backup_database
+
+        seed_account(db)
+        db.commit()
+        backup_dir.mkdir()
+        active = backup_dir / "backup_active.db.tmp"
+        active.touch()
+        stale = backup_dir / "backup_old.db.tmp"
+        stale.touch()
+        os.utime(stale, (1, 1))
+
+        def copy(_):
+            with app.app_context():
+                return backup_database()
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            paths = list(pool.map(copy, range(3)))
+        assert None not in paths and len(set(paths)) == 3
+        assert active.exists() and not stale.exists()
+        for path in paths:
+            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as snapshot:
+                assert snapshot.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 1
+
+    @pytest.mark.parametrize("setting", ["BACKUP_INTERVAL_HOURS", "MAX_BACKUP_FILES"])
+    def test_rejects_nonpositive_backup_settings(self, setting):
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            [sys.executable, "-c", "import config"],
+            env={**os.environ, "SECRET_KEY": "test-only", setting: "0"},
+            capture_output=True, text=True,
+        )
+        assert result.returncode != 0 and setting in result.stderr
+
     def test_backup_is_valid_and_contains_wal_only_data(self, app, db, backup_dir):
         """The backup must include committed rows that still live only in the
         WAL, taken while the source connection is open."""

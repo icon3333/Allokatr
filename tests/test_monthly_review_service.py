@@ -370,6 +370,125 @@ def _captured_snapshot():
     }
 
 
+def test_frozen_funding_and_final_weights(db, monkeypatch):
+    from app.services import monthly_review_service as service
+
+    account = seed_account(db)
+    db.execute("UPDATE accounts SET cash = 50 WHERE id = ?", [account])
+    snapshot = _captured_snapshot()
+    snapshot["holdings"].append(_holding(company="Beta", identifier="BBB", current_value=100))
+    portfolio = snapshot["allocation_tree"]["portfolios"][0]
+    portfolio["currentValue"] = 1100
+    portfolio["sectors"][1]["positions"][0]["currentValue"] = 100
+    snapshot["mutable_fingerprint"] = service.mutable_input_fingerprint(
+        snapshot["holdings"], snapshot["targets"], snapshot["rules"], 50
+    )
+    monkeypatch.setattr(service, "capture_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(service, "_load_holdings_uncached", lambda _: snapshot["holdings"])
+    monkeypatch.setattr(service, "_load_builder_inputs", lambda _: (snapshot["targets"], snapshot["rules"]))
+    review = service.create_draft(account)
+    keys = {a["side"]: a["key"] for a in review["payload"]["recommendations"]["actions"]}
+
+    def decide(side, amount):
+        nonlocal review
+        review = service.update_draft(review["id"], account, review["version"], {
+            "action_decision": {"key": keys[side], "decision": "adjusted" if amount else "dismissed",
+                                "adjusted_amount": amount},
+        })
+
+    review = service.update_draft(review["id"], account, review["version"], {"contribution": 100})
+    with pytest.raises(service.ReviewValidationError, match="fund"):
+        decide("buy", 100)
+    with pytest.raises(service.ReviewValidationError, match="holding"):
+        decide("sell", 1001)
+    decide("sell", 200)
+    decide("buy", 100)
+    with pytest.raises(service.ReviewValidationError, match="fund"):
+        decide("sell", None)
+    completed = service.complete_review(review["id"], account, review["version"])
+    assert completed["payload"]["cash_summary"]["remaining_cash"] == 100
+    assert service.AccountRepository.get_cash(account) == 50
+    weights = {a["side"]: a["final_allocation"] for a in completed["payload"]["recommendations"]["actions"]}
+    assert weights == {"sell": 80, "buy": 20}
+
+    for mode in ("new-only", "new-with-sells"):
+        review = service.create_draft(account)
+        review = service.update_draft(review["id"], account, review["version"], {
+            "mode": mode, "contribution": 100,
+        })
+        decide("buy", 150)
+        assert review["payload"]["cash_summary"]["remaining_cash"] == 0
+
+
+@pytest.mark.parametrize("side,amount", [("sell", 1000), ("buy", 10)])
+def test_completion_rechecks_legacy_decisions(db, monkeypatch, side, amount):
+    from app.services import monthly_review_service as service
+
+    account = seed_account(db)
+    snapshot = _captured_snapshot()
+    snapshot["holdings"][0]["current_value"] = 100
+    monkeypatch.setattr(service, "capture_snapshot", lambda *_: snapshot)
+    review = service.create_draft(account)
+    payload = review["payload"]
+    payload["recommendations"]["actions"][0].update(side=side, decision="adjusted", adjusted_amount=amount)
+    stored = service.MonthlyReviewRepository.update_draft(review["id"], account, review["version"], payload)
+    with pytest.raises(service.ReviewValidationError, match="holding|fund"):
+        service.complete_review(review["id"], account, stored["version"])
+
+
+def test_custom_eur_provenance_and_stale_edit(db, monkeypatch):
+    from app.services import monthly_review_service as service
+
+    account = seed_account(db)
+    stamp = datetime.now(timezone.utc).isoformat()
+    holding = _holding(value_source="custom", currency="USD", custom_value_date=stamp,
+                       current_value=100, last_updated="2010-01-01")
+    monkeypatch.setattr(service, "_load_holdings_uncached", lambda _: [holding])
+    monkeypatch.setattr(service, "_load_allocation_tree_uncached", lambda _: _tree())
+    review = service.create_draft(account)
+    snapshot = review["payload"]["snapshot"]
+    assert snapshot["readiness"]["blocking"] == []
+    assert "USD" not in snapshot["fx_provenance"]
+    action = review["payload"]["recommendations"]["actions"][0]
+    assert action["snapshot_price_time"] == stamp
+    assert action["snapshot_price_eur"] == 10
+    review = service.update_draft(review["id"], account, review["version"], {
+        "action_decision": {"key": action["key"], "decision": "dismissed"},
+    })
+    holding["current_value"] = 1000
+    with pytest.raises(service.ReviewConflictError, match="Portfolio inputs"):
+        service.complete_review(review["id"], account, review["version"])
+
+
+def test_portfolio_scoped_changes_and_follow_up():
+    from app.services.monthly_review_service import compare_snapshots, reconcile_previous_actions
+
+    satellite = _holding(company="Second", portfolio="Satellite")
+    before = {"holdings": [_holding(), satellite]}
+    after = {"holdings": [_holding(company="Renamed", effective_shares=12), satellite]}
+    action = {"identifier": " aaa ", "portfolio": "Core", "decision": "accepted",
+              "side": "buy", "estimated_units": 2}
+    previous = {"payload": {"snapshot": before, "recommendations": {"actions": [action]}}}
+    diff = compare_snapshots(after, before)
+    assert diff["renamed"][0]["to"] == "Renamed"
+    assert diff["share_changes"][0]["portfolio"] == "Core"
+    assert reconcile_previous_actions(previous, after)[0]["status"] == "observed"
+    after["holdings"][0].update(effective_shares=10, current_value=2000)
+    assert reconcile_previous_actions(previous, after)[0]["status"] == "pending"
+    before["holdings"].pop()
+    after["holdings"].pop()
+    after["holdings"][0]["portfolio"] = "New"
+    assert compare_snapshots(after, before)["moved"][0]["to"] == "New"
+    assert reconcile_previous_actions(previous, after)[0]["reason"] == "portfolio_moved"
+    before["holdings"] = [_holding(identifier=None)]
+    after["holdings"] = [_holding(identifier=None, effective_shares=12)]
+    action.update(identifier=None, source="parqet", security="Alpha")
+    assert reconcile_previous_actions(previous, after)[0]["status"] == "observed"
+    after["holdings"][0]["source"] = "ibkr"
+    action["side"] = "sell"
+    assert reconcile_previous_actions(previous, after)[0]["status"] == "ambiguous"
+
+
 def test_create_update_complete_round_trip_is_versioned_and_immutable(db, monkeypatch):
     from app.services import monthly_review_service as service
 
@@ -408,6 +527,14 @@ def test_create_update_complete_round_trip_is_versioned_and_immutable(db, monkey
         service.update_draft(
             review["id"], account_id, completed["version"], {"contribution": 1}
         )
+
+
+def test_interrupted_price_stage_remains_visible_in_review(db):
+    from app.services.monthly_review_service import capture_snapshot
+    from tests.conftest import seed_account
+
+    snapshot = capture_snapshot(seed_account(db), {"price_stage_failed": True})
+    assert any(item["code"] == "price_refresh_failures" for item in snapshot["readiness"]["warnings"])
 
 
 def test_processing_import_can_capture_exact_receipt_idempotently(db, monkeypatch):

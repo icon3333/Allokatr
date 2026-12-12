@@ -225,22 +225,10 @@ def simulator_portfolio_allocations():
             )
         '''
 
-        positions = query_db(positions_query, params)
-        for p in (positions or []):
+        positions = query_db(positions_query, params) or []
+        for p in positions:
             p['value'] = calculate_item_value(p)
-        if positions:
-            positions.sort(key=lambda p: p['value'], reverse=True)
-
-        if not positions:
-            return success_response({
-                'scope': scope,
-                'portfolio_name': portfolio_name,
-                'total_value': 0,
-                'countries': [],
-                'sectors': [],
-                'theses': [],
-                'positions': []
-            })
+        positions.sort(key=lambda p: p['value'], reverse=True)
 
         # Calculate total value (including cash in denominator for percentages)
         holdings_value = sum(float(p['value'] or 0) for p in positions)

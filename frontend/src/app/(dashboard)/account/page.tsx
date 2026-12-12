@@ -188,7 +188,10 @@ export default function AccountPage() {
                     <AlertDialogHeader>
                       <AlertDialogTitle>Import Account Data</AlertDialogTitle>
                       <AlertDialogDescription>
-                        This will replace all existing data with the imported file. Make sure to export a backup first.
+                        This replaces holdings, settings, simulations, cash and review history.
+                        Export a backup first. Version 1.0 files keep your current cash but clear
+                        review history. Holdings without a source are restored as manual.
+                        Shared market prices are not included.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <input
@@ -212,8 +215,8 @@ export default function AccountPage() {
           <TabsContent value="danger" className="space-y-6 pt-4">
             {/* Delete Stocks & Crypto */}
             <DangerSection
-              title="Delete Stocks & Crypto"
-              description="Remove all stock and crypto positions from this account. This cannot be undone."
+              title="Delete All Positions"
+              description="Remove every stock, ETF and crypto position, including manual entries. This cannot be undone."
               actionLabel="Delete All Positions"
               onConfirm={handleDeleteStocksCrypto}
             />
@@ -221,7 +224,7 @@ export default function AccountPage() {
             {/* Reset Settings */}
             <DangerSection
               title="Reset Account Settings"
-              description="Clear all saved UI settings (expanded states, sort preferences). This cannot be undone."
+              description="Clear saved Plan targets, budget, allocation rules and display preferences. This cannot be undone."
               actionLabel="Reset Settings"
               onConfirm={handleResetSettings}
             />

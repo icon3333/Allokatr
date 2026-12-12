@@ -53,6 +53,10 @@ export function formatCurrency(value: number): string {
 // Baseline lookup
 // ---------------------------------------------------------------------------
 
+function overlayTotal(data: PortfolioData | null): number {
+  return data?.portfolio_total ?? data?.total_value ?? 0;
+}
+
 export function getBaselineForItem(
   item: SimulatorItem,
   portfolioData: PortfolioData | null,
@@ -62,8 +66,7 @@ export function getBaselineForItem(
     return { baselineValue: 0, baselineTotal: 0 };
   }
 
-  const portfolioTotal =
-    portfolioData?.portfolio_total || portfolioData?.total_value || 0;
+  const portfolioTotal = overlayTotal(portfolioData);
   let baselineValue = 0;
 
   if (item.source === "sector" && item.sector && item.sector !== "—") {
@@ -89,7 +92,10 @@ export function getBaselineForItem(
     );
     baselineValue = match?.value || 0;
   } else if (item.source === "ticker") {
-    if (item.existsInPortfolio && item.portfolioData) {
+    const companyId = item.portfolioData?.id;
+    if (companyId != null && portfolioData) {
+      baselineValue = portfolioData.positions.find(p => p.id === companyId)?.value ?? 0;
+    } else if (item.existsInPortfolio && item.portfolioData) {
       baselineValue = item.portfolioData.value || 0;
     }
   }
@@ -101,12 +107,32 @@ export function getBaselineForItem(
 // Overlay % → EUR: required addition to reach target %
 // ---------------------------------------------------------------------------
 
+export function editOverlayAmount(
+  item: SimulatorItem,
+  field: "value" | "targetPercent",
+  amount: number,
+  baseline: PortfolioData | null
+): SimulatorItem {
+  if (field === "value") {
+    return { ...item, valueMode: "absolute", value: amount, targetPercent: 0, targetWarning: null };
+  }
+  return recalculatePercentageItem(
+    { ...item, valueMode: "percentage", targetPercent: amount, value: 0 },
+    baseline,
+    "overlay"
+  );
+}
+
 export function recalculatePercentageItem(
   item: SimulatorItem,
   portfolioData: PortfolioData | null,
   mode: SimulatorMode
 ): SimulatorItem {
-  if (!item.targetPercent) {
+  // Legacy saves without valueMode used a positive targetPercent as the target.
+  if (mode === "overlay" && item.valueMode === "absolute") {
+    return { ...item, targetPercent: 0, targetWarning: null };
+  }
+  if (!item.targetPercent || !portfolioData) {
     return { ...item, targetWarning: null };
   }
 
@@ -288,9 +314,7 @@ export function calculateCombinedAllocations(
   const baselineByThesis: Record<string, number> = {};
 
   const includeBaseline = mode !== "portfolio";
-  const portfolioTotal = includeBaseline
-    ? portfolioData?.total_value || 0
-    : 0;
+  const portfolioTotal = includeBaseline ? overlayTotal(portfolioData) : 0;
 
   if (includeBaseline && portfolioData) {
     for (const c of portfolioData.countries || []) {
@@ -462,15 +486,10 @@ export function getPositionsForLabel(
 // ---------------------------------------------------------------------------
 
 export function getGlobalTotal(
-  mode: SimulatorMode,
-  totalAmount: number,
+  cash: number,
   items: SimulatorItem[],
   portfolios: { total_value?: number }[]
 ): number {
-  if (mode === "portfolio") {
-    if (totalAmount > 0) return totalAmount;
-    return items.reduce((sum, item) => sum + (item.value || 0), 0);
-  }
   const portfolioSum = portfolios.reduce(
     (sum, p) => sum + (p.total_value || 0),
     0
@@ -479,5 +498,5 @@ export function getGlobalTotal(
     (sum, item) => sum + (item.value || 0),
     0
   );
-  return portfolioSum + simulatedSum;
+  return cash + portfolioSum + simulatedSum;
 }

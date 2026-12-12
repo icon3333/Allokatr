@@ -23,7 +23,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import type { RebalanceMode, RebalancedPortfolio } from "@/types/portfolio";
+import type { RebalanceMode, RebalancedPortfolio, RebalanceSummary } from "@/types/portfolio";
 import { rebalancerFmt as fmt, formatAction } from "@/lib/format";
 import { computePositionDeviation } from "@/lib/builder-calc";
 import { DetailedOverview } from "./detailed-overview";
@@ -52,26 +52,11 @@ export function RebalancePlan() {
 
   if (isLoading) return <RebalancePlanSkeleton />;
 
-  if (error) {
-    return (
-      <Alert variant="destructive">
-        <AlertDescription>{error}</AlertDescription>
-      </Alert>
-    );
-  }
-
   // zeroTarget entries exist only to feed the Detailed tab — the plan table
   // and totals cover portfolios with a target allocation.
   const active = rebalanced.filter((p) => !p.zeroTarget);
 
-  const totalCurrentValue = active.reduce(
-    (sum, p) => sum + (p.currentValue || 0),
-    0
-  );
-  const newTotalValue =
-    mode === "existing-only"
-      ? totalCurrentValue
-      : totalCurrentValue + investmentAmount;
+  const summary = portfolioData?.summary;
 
   return (
     <section className="space-y-4">
@@ -119,7 +104,7 @@ export function RebalancePlan() {
                   <Input
                     type="number"
                     min={0}
-                    step={100}
+                    step={0.01}
                     value={investmentAmount || ""}
                     onChange={(e) =>
                       setInvestmentAmount(parseFloat(e.target.value) || 0)
@@ -133,35 +118,29 @@ export function RebalancePlan() {
           </div>
 
           {/* Portfolio Table */}
-          {active.length === 0 ? (
+          {error ? (
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          ) : active.length === 0 ? (
             <Alert>
               <AlertDescription>
                 No portfolios with target allocations found. Set the
                 allocations above first.
               </AlertDescription>
             </Alert>
-          ) : (
-            <>
-              <PortfolioTable
-                portfolios={active}
-                totalCurrentValue={totalCurrentValue}
-                newTotalValue={newTotalValue}
-              />
-              <SummaryFooter
-                rebalanced={active}
-                mode={mode}
-                investmentAmount={investmentAmount}
-              />
-            </>
+          ) : summary && (
+            <PortfolioTable portfolios={active} summary={summary} />
           )}
+          {!error && summary && <SummaryFooter summary={summary} />}
         </TabsContent>
 
         <TabsContent value="detailed">
-          <DetailedOverview
+          {error ? <p role="alert">{error}</p> : <DetailedOverview
             portfolioData={portfolioData}
             rebalanced={rebalanced}
             selectedPortfolio={selectedPortfolio}
-          />
+          />}
         </TabsContent>
       </Tabs>
     </section>
@@ -170,19 +149,12 @@ export function RebalancePlan() {
 
 function PortfolioTable({
   portfolios,
-  totalCurrentValue,
-  newTotalValue,
+  summary,
 }: {
   portfolios: RebalancedPortfolio[];
-  totalCurrentValue: number;
-  newTotalValue: number;
+  summary: RebalanceSummary;
 }) {
-  let totalBuys = 0;
-  let totalSells = 0;
-  for (const p of portfolios) {
-    if (p.action > 0.01) totalBuys += p.action;
-    else if (p.action < -0.01) totalSells += Math.abs(p.action);
-  }
+  const { totalBuys, totalSells, totalCurrentValue, totalValueAfter: newTotalValue } = summary;
 
   return (
     <TooltipProvider>
@@ -206,7 +178,7 @@ function PortfolioTable({
               Target
             </TableHead>
             <TableHead className="text-right text-xs font-semibold uppercase tracking-wider">
-              Action
+              Net action
             </TableHead>
             <TableHead className="text-right text-xs font-semibold uppercase tracking-wider">
               After
@@ -222,7 +194,7 @@ function PortfolioTable({
               totalCurrentValue > 0
                 ? p.currentValue / totalCurrentValue
                 : 0;
-            const valueAfter = (p.currentValue || 0) + p.action;
+            const valueAfter = p.detailed?.totalValueAfter ?? p.currentValue + p.action;
             const afterPct =
               newTotalValue > 0 ? valueAfter / newTotalValue : 0;
             const { text, className } = formatAction(p.action);
@@ -291,6 +263,12 @@ function PortfolioTable({
                 </TableCell>
                 <TableCell className={`text-right ${className}`}>
                   <SensitiveValue>{text}</SensitiveValue>
+                  {p.remainingGap !== 0 && (
+                    <div className="text-xs text-muted-foreground">
+                      {p.remainingGap > 0 ? "Below" : "Above"} target:{" "}
+                      <SensitiveValue>{fmt.currency.format(Math.abs(p.remainingGap))}</SensitiveValue>
+                    </div>
+                  )}
                 </TableCell>
                 <TableCell className="text-right">
                   <SensitiveValue>

@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useState } from "react";
+import Link from "next/link";
 import { usePerformance } from "@/hooks/use-performance";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -90,6 +91,12 @@ function PerformancePageInner() {
     <div className="space-y-6">
       <PageHeader title="Performance" />
 
+      {portfolioData?.num_holdings === 0 && (
+        <p className="text-sm text-muted-foreground">
+          No holdings to measure yet. <Link className="underline" href="/enrich">Add or import positions in Enrich</Link>,
+          then <Link className="underline" href="/plan">set your targets in Plan</Link>.
+        </p>
+      )}
       <SummaryPanel
         portfolioData={portfolioData}
         cashBalance={cashBalance}

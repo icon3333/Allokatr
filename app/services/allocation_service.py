@@ -20,7 +20,8 @@ def _apply_type_constraints_recursive(
     portfolio_name: str,
     iteration: int = 0,
     max_iterations: int = 100,
-    max_crypto_pct: float = 5.0
+    max_crypto_pct: float = 5.0,
+    reserved_value: float = 0,
 ) -> List[Dict]:
     """
     Apply type constraints with recursive redistribution.
@@ -40,6 +41,7 @@ def _apply_type_constraints_recursive(
         iteration: Current iteration count (for recursion tracking)
         max_iterations: Maximum recursion depth
         max_crypto_pct: Max percentage for Crypto positions
+        reserved_value: Weight held for unfilled slots during redistribution
 
     Returns:
         List of positions with capping metadata
@@ -138,7 +140,7 @@ def _apply_type_constraints_recursive(
 
         if new_uncapped_positions:
             new_capped_value = sum(pos['constrained_target_value'] for pos in new_capped_positions)
-            new_available_value = portfolio_target_value - new_capped_value
+            new_available_value = portfolio_target_value - new_capped_value - reserved_value
 
             if new_available_value > 0:
                 # Calculate total weight of uncapped positions (from original targets)
@@ -165,7 +167,8 @@ def _apply_type_constraints_recursive(
             portfolio_name=portfolio_name,
             iteration=iteration + 1,
             max_iterations=max_iterations,
-            max_crypto_pct=max_crypto_pct
+            max_crypto_pct=max_crypto_pct,
+            reserved_value=reserved_value,
         )
 
     # No positions capped this iteration - we've converged
@@ -267,7 +270,7 @@ def get_portfolio_positions(
 
                 # Use explicit weight if provided
                 explicit_weight = position.get('weight')
-                if explicit_weight is not None and explicit_weight > 0:
+                if explicit_weight is not None:
                     position_target_weights[position_key] = float(explicit_weight)
                 else:
                     default_weight = get_default_weight(company_name)
@@ -318,7 +321,7 @@ def get_portfolio_positions(
                     placeholder_weight_value = builder_config.get('placeholder_weight', None)
 
                     # If no target weight from Build page, determine default
-                    if target_weight == 0:
+                    if lookup_key not in position_target_weights:
                         # Priority: placeholder weight > type-based default
                         if use_placeholder_weight and placeholder_weight_value:
                             target_weight = float(placeholder_weight_value)
@@ -416,7 +419,7 @@ def calculate_allocation_targets(
         real_builder_positions = [
             pos for pos in builder_positions if not pos.get('isPlaceholder', False)]
         total_real_weight = sum(pos.get('weight', 0) for pos in real_builder_positions)
-        real_positions_have_100_percent = round(total_real_weight) >= 100
+        real_positions_have_100_percent = total_real_weight >= 100
 
         logger.debug(
             f"Portfolio {portfolio_name}: current_positions={current_positions_count}, "
@@ -502,6 +505,7 @@ def calculate_allocation_targets_with_type_constraints(
     max_stock_pct = float(rules.get('maxPerStock', 2.0)) if rules else 2.0
     max_etf_pct = float(rules.get('maxPerETF', 5.0)) if rules else 5.0
     max_crypto_pct = float(rules.get('maxPerCrypto', 5.0)) if rules else 5.0
+    caps = {'Stock': max_stock_pct, 'ETF': max_etf_pct, 'Crypto': max_crypto_pct}
 
     # First calculate unconstrained targets (same as regular allocation)
     portfolios = calculate_allocation_targets(
@@ -514,9 +518,6 @@ def calculate_allocation_targets_with_type_constraints(
     # Now apply type constraints with recursive redistribution
     for portfolio in portfolios:
         portfolio_target_value = portfolio.get('targetValue', 0)
-
-        if portfolio_target_value == 0:
-            continue
 
         # Collect all positions (skip placeholders and NULL investment types)
         all_positions = []
@@ -531,6 +532,7 @@ def calculate_allocation_targets_with_type_constraints(
         valid_positions = [
             pos for pos in all_positions
             if pos.get('identifier') and pos.get('investment_type') is not None
+            and pos['targetAllocation'] > 0
         ]
 
         # Skip positions without investment_type (per user requirement)
@@ -550,14 +552,17 @@ def calculate_allocation_targets_with_type_constraints(
             logger.warning(f"No valid positions with investment_type in portfolio {portfolio['name']}")
             continue
 
-        # Apply iterative capping with redistribution
+        # Caps are proportional. Freeze the resulting weights even for an
+        # empty portfolio so new capital can use exactly the same constraints.
         all_positions_data = _apply_type_constraints_recursive(
-            positions=valid_positions,
-            portfolio_target_value=portfolio_target_value,
+            positions=[dict(pos, targetValue=pos['targetAllocation']) for pos in valid_positions],
+            portfolio_target_value=100,
             max_stock_pct=max_stock_pct,
             max_etf_pct=max_etf_pct,
             portfolio_name=portfolio['name'],
-            max_crypto_pct=max_crypto_pct
+            max_crypto_pct=max_crypto_pct,
+            reserved_value=sum(pos['targetAllocation'] for s in portfolio['sectors']
+                               for pos in s['positions'] if pos.get('isPlaceholder')),
         )
 
         # Update positions with capping metadata
@@ -571,10 +576,12 @@ def calculate_allocation_targets_with_type_constraints(
                 if pos_name in position_lookup:
                     augmented = position_lookup[pos_name]
                     position['is_capped'] = augmented.get('is_capped', False)
-                    position['unconstrained_target_value'] = augmented.get('unconstrained_target_value', 0)
-                    position['constrained_target_value'] = augmented.get('constrained_target_value', 0)
+                    position['unconstrained_target_value'] = position['targetValue']
+                    position['constrainedWeight'] = augmented['constrained_target_value']
+                    position['capWeight'] = caps.get(position['investment_type'], 0)
+                    position['constrained_target_value'] = position['constrainedWeight'] / 100 * portfolio_target_value
                     position['applicable_rule'] = augmented.get('applicable_rule', None)
-                    position['targetValue'] = augmented['constrained_target_value']
+                    position['targetValue'] = position['constrained_target_value']
 
         # Recalculate sector target values based on constrained position values
         for sector in portfolio['sectors']:

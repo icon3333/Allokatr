@@ -53,11 +53,12 @@ export function useAccount() {
   const importData = useCallback(async (file: File) => {
     const formData = new FormData();
     formData.append("file", file);
-    await apiFetch("/account/import", {
+    const result = await apiFetch<{ warning?: string }>("/account/import", {
       method: "POST",
       body: formData,
     });
-    toast.success("Data imported successfully");
+    if (result.warning) toast.warning(result.warning);
+    else toast.success("Data imported successfully");
   }, []);
 
   return {

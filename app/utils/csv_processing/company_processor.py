@@ -8,6 +8,14 @@ from app.db_manager import query_db
 logger = logging.getLogger(__name__)
 
 
+def _preferred_identifiers(account_id: int) -> dict[str, str]:
+    rows = query_db(
+        'SELECT csv_identifier, preferred_identifier FROM identifier_mappings WHERE account_id = ?',
+        [account_id],
+    )
+    return {row['csv_identifier']: row['preferred_identifier'] for row in rows}
+
+
 def _match_existing_companies(
     company_positions: Dict[str, Dict], existing_companies, cursor, source='parqet'
 ) -> Dict[str, Dict]:
@@ -67,8 +75,7 @@ def process_companies(df: pd.DataFrame, account_id: int, cursor) -> Tuple[Dict[s
     accounting. Fees/tax and sale proceeds do not enter remaining purchase basis.
     """
     from app.utils.identifier_normalization import normalize_identifier
-    from app.utils.identifier_mapping import get_preferred_identifier
-
+    preferred = _preferred_identifiers(account_id)
     positions_by_identifier = {}
     names_by_identifier = {}
     identifiers_by_name = {}
@@ -80,7 +87,7 @@ def process_companies(df: pd.DataFrame, account_id: int, cursor) -> Tuple[Dict[s
         if pd.isna(row['identifier']) or not str(row['identifier']).strip():
             continue
         identifier = normalize_identifier(
-            get_preferred_identifier(account_id, row['identifier']) or row['identifier']
+            preferred.get(row['identifier']) or row['identifier']
         )
         if name.casefold() in identifiers_by_name and identifiers_by_name[name.casefold()] != identifier:
             raise ValueError(f"Holding identity collision: '{name}' has multiple identifiers")
@@ -136,8 +143,7 @@ def process_companies(df: pd.DataFrame, account_id: int, cursor) -> Tuple[Dict[s
 def process_companies_snapshot(df: pd.DataFrame, account_id: int, cursor) -> Tuple[Dict[str, Dict], Dict[str, Dict]]:
     """Read IBKR final positions, aggregating lots rather than replaying trades."""
     from app.utils.identifier_normalization import normalize_identifier
-    from app.utils.identifier_mapping import get_preferred_identifier
-
+    preferred = _preferred_identifiers(account_id)
     company_positions = {}
     for idx, row in df.iterrows():
         company_name = row['holdingname']
@@ -148,7 +154,7 @@ def process_companies_snapshot(df: pd.DataFrame, account_id: int, cursor) -> Tup
         if shares <= 0:
             continue
         raw_identifier = row['identifier']
-        identifier = get_preferred_identifier(account_id, raw_identifier) or normalize_identifier(raw_identifier)
+        identifier = preferred.get(raw_identifier) or normalize_identifier(raw_identifier)
         if company_name in company_positions and company_positions[company_name]['identifier'] != identifier:
             raise ValueError(f"Holding identity collision: '{company_name}' has multiple identifiers")
         total_invested = float(row['total_invested']) if 'total_invested' in row and pd.notna(row['total_invested']) else 0.0

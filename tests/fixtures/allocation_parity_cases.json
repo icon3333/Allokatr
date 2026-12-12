@@ -219,7 +219,6 @@
     {
       "name": "zero_weight_position_divergence",
       "description": "One position with an explicit 0 weight.",
-      "divergence": "Backend keeps explicit zero-weight positions at target 0; frontend treats 0 as 'unset' and back-fills it from the remaining weight (100-50=50), then normalizes. Backend semantics look correct: weight 0 should mean 'do not allocate'.",
       "mode": "new-with-sells",
       "investment": 0,
       "rules": null,
@@ -236,9 +235,8 @@
       "expected": {
         "portfolio_targets": {"Mixed": 1000},
         "position_targets": {"Mixed": {"A": 500, "B": 0}},
-        "position_targets_frontend": {"Mixed": {"A": 500, "B": 500}},
         "frontend": {
-          "position_actions": {"Mixed": {"A": -100, "B": 100}}
+          "position_actions": {"Mixed": {"A": -100, "B": 0}}
         }
       }
     },

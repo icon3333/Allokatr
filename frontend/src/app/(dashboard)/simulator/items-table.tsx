@@ -77,7 +77,9 @@ export function ItemsTable({ sim }: Props) {
             <TableHead className="w-[120px]">Thesis</TableHead>
             <TableHead className="w-[100px]">Country</TableHead>
             <TableHead className="w-[120px] text-right">EUR</TableHead>
-            <TableHead className="w-[80px] text-right">%</TableHead>
+            <TableHead className="w-[80px] text-right">
+              {isPortfolioMode ? "%" : "Target %"}
+            </TableHead>
             <TableHead className="w-[40px]" />
           </TableRow>
         </TableHeader>

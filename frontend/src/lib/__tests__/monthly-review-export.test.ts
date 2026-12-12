@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { serializeReviewCsv } from "@/lib/monthly-review-export";
+import { serializeReviewCsv as serialize } from "@/lib/monthly-review-export";
+import { reviewActionValues } from "@/lib/monthly-review-calc";
 import type { ReviewAction } from "@/types/monthly-review";
 
 const action = (overrides: Record<string, unknown> = {}): ReviewAction => ({
@@ -16,7 +17,22 @@ const action = (overrides: Record<string, unknown> = {}): ReviewAction => ({
   ...overrides,
 }) as ReviewAction;
 
+function serializeReviewCsv(actions: ReviewAction[], blocked = false, override = false) {
+  return serialize({
+    id: 42, actions, blocking: blocked ? [{ code: "missing", message: "Blocked" }] : [],
+    readiness_override: override,
+  });
+}
+
 describe("monthly review CSV export", () => {
+  it("uses the displayed final values and requires the saved override", () => {
+    const row = action({ decision: "adjusted", adjusted_amount: 80, snapshot_price_time: "2026-02-03",
+      post_action_allocation: 50, final_allocation: 25 });
+    expect(() => serializeReviewCsv([row], true)).toThrow(/override/i);
+    expect(reviewActionValues(row)).toMatchObject({ amount: 80, units: 2, allocation: 25 });
+    expect(serializeReviewCsv([row], true, true)).toContain("80.00,2,40,2026-02-03,25,42,");
+    expect(serializeReviewCsv([action()])).toContain("100.00,2.5,40,,,42,");
+  });
   it("exports only persisted accepted or adjusted actions with adjusted amounts", () => {
     const csv = serializeReviewCsv([
       action(),

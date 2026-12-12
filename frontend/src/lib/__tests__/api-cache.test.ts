@@ -30,6 +30,57 @@ describe("api-cache", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([200, 500])("a late GET (%i) cannot replace or evict a newer result", async (status) => {
+    const { apiFetch } = await loadModules();
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => { release = resolve; });
+    const requests = mockFetch(() => jsonResponse({ value: 2 }));
+    requests.mockImplementationOnce(async () => {
+      await delayed;
+      return jsonResponse({ value: 1 }, status);
+    });
+    const first = apiFetch("/positions").catch(() => undefined);
+    await apiFetch("/positions", { noStore: true });
+    release();
+    await first;
+    expect(await apiFetch("/positions")).toEqual({ value: 2 });
+    expect(requests).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not join a pre-write GET after a write", async () => {
+    const { apiFetch } = await loadModules();
+    let release!: () => void;
+    const requests = mockFetch(() => jsonResponse({ value: 2 }));
+    requests.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return jsonResponse({ value: 1 });
+    });
+    const old = apiFetch("/positions");
+    await apiFetch("/edit", { method: "POST" });
+    const next = apiFetch("/positions");
+    release();
+    await old;
+    expect(await next).toEqual({ value: 2 });
+  });
+
+  it("revalidates on remount during an abandoned stale request", async () => {
+    const { subscribeApiQuery, revalidateApiQuery, invalidateApiCache, getApiQueryState } = await loadModules();
+    let release!: () => void;
+    mockFetch(() => jsonResponse({ value: 2 })).mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return jsonResponse({ value: 1 });
+    });
+    const unsubscribe = subscribeApiQuery("/positions", vi.fn());
+    const old = revalidateApiQuery("/positions");
+    unsubscribe();
+    await invalidateApiCache();
+    subscribeApiQuery("/positions", vi.fn());
+    const next = revalidateApiQuery("/positions");
+    release();
+    await Promise.all([old, next]);
+    expect(getApiQueryState("/positions").data).toEqual({ value: 2 });
+  });
+
   it("dedupes concurrent revalidations for the same key", async () => {
     const { revalidateApiQuery, getApiQueryState } = await loadModules();
     const fetchMock = mockFetch(() => jsonResponse([{ id: 1 }]));

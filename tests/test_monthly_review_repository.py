@@ -192,7 +192,10 @@ def test_full_account_data_replacement_clears_reviews_and_owned_jobs(
     account_id = seed_account(db)
     _seed_review(db, account_id)
     monkeypatch.setattr(portfolio_account_api, "backup_database", lambda: True)
-    export = {"export_version": 1, "data": {}}
+    export = {"export_version": "1.0", "data": {
+        "portfolios": [], "companies": [], "company_shares": [],
+        "expanded_state": [], "identifier_mappings": [], "simulations": [],
+    }}
 
     with app.test_request_context(
         data={"file": (io.BytesIO(json.dumps(export).encode()), "account.json")},
@@ -226,6 +229,7 @@ def test_full_account_data_replacement_rejects_active_csv_job(
            VALUES ('active-import', 'csv_upload', ?, ?, 1, 100, '{}')""",
         [job_status, account_id],
     )
+    db.commit()
     backup_calls = []
     monkeypatch.setattr(
         portfolio_account_api, "backup_database", lambda: backup_calls.append(True)

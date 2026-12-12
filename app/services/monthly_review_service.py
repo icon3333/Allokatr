@@ -23,6 +23,7 @@ from app.services.monthly_review_snapshot import (
     mutable_input_fingerprint,
     preserve_decisions,
     reconcile_cash,
+    reconcile_decisions,
     reconcile_previous_actions,
 )
 from app.services.rebalance_service import VALID_MODES, calculate_detailed_rebalancing
@@ -63,7 +64,8 @@ def _load_allocation_tree_uncached(account_id: int) -> Dict[str, Any]:
 
 
 def _load_fx_provenance(holdings: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    currencies = {str(item.get("currency") or "EUR").upper() for item in holdings}
+    currencies = {str(item.get("currency") or "EUR").upper() for item in holdings
+                  if item.get("value_source") != "custom"}
     result: Dict[str, Dict[str, Any]] = {"EUR": {"source": "identity", "rate": 1.0}}
     if not currencies - {"EUR"}:
         return result
@@ -96,7 +98,7 @@ def capture_snapshot(account_id: int, receipt: Optional[Dict[str, Any]] = None) 
     readiness = evaluate_readiness(holdings, allocation_tree, fx)
     if receipt:
         failed_prices = receipt.get("price_failures") or receipt.get("failed_prices") or []
-        if failed_prices:
+        if failed_prices or receipt.get("price_stage_failed"):
             readiness["warnings"].append(
                 {
                     "code": "price_refresh_failures",
@@ -137,9 +139,6 @@ def _recompute_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         recommendations["actions"], previous_recommendations
     )
     result["recommendations"] = recommendations
-    result["cash_summary"] = reconcile_cash(
-        snapshot.get("cash", 0), contribution, recommendations["actions"]
-    )
     return result
 
 
@@ -209,6 +208,7 @@ def create_draft(
         },
     }
     payload = _recompute_payload(payload)
+    reconcile_decisions(payload)
     review = MonthlyReviewRepository.create(
         account_id=account_id,
         source_job_id=source_job_id,
@@ -266,14 +266,18 @@ def update_draft(
     if recompute:
         payload = _recompute_payload(payload)
     if "action_decision" in changes:
+        decision = changes["action_decision"]
+        if not isinstance(decision, dict):
+            raise ReviewValidationError("Action decision must be an object")
+        if (decision.get("decision") in ("accepted", "adjusted")
+                and payload["snapshot"]["readiness"]["blocking"]
+                and not (review["payload"]["inputs"]["readiness_override"] and inputs["readiness_override"])):
+            raise ReviewValidationError("Save an explicit readiness override before accepting actions")
         payload["recommendations"]["actions"] = apply_action_decision(
-            payload["recommendations"]["actions"], changes["action_decision"]
+            payload["recommendations"]["actions"], decision
         )
-        payload["cash_summary"] = reconcile_cash(
-            payload["snapshot"].get("cash", 0),
-            payload["inputs"].get("contribution", 0),
-            payload["recommendations"]["actions"],
-        )
+    if recompute or "action_decision" in changes:
+        reconcile_decisions(payload)
     updated = MonthlyReviewRepository.update_draft(
         review_id, account_id, expected_version, payload
     )
@@ -305,9 +309,7 @@ def complete_review(
         ]
         if undecided:
             raise ReviewValidationError("Every action must be decided before completion")
-        cash = payload.get("cash_summary") or {}
-        if float(cash.get("remaining_cash") or 0) < -0.005:
-            raise ReviewValidationError("Accepted actions would leave negative cash")
+        reconcile_decisions(payload)
 
         holdings = _load_holdings_uncached(account_id)
         targets, rules = _load_builder_inputs(account_id)

@@ -1,4 +1,5 @@
-import type { ReviewAction } from "@/types/monthly-review";
+import type { ReviewAction, ReviewNotice } from "@/types/monthly-review";
+import { reviewActionValues, reviewBlocked } from "@/lib/monthly-review-calc";
 
 const FORMULA_PREFIX = /^[=+\-@\t\r]/;
 
@@ -18,7 +19,15 @@ function finite(value: unknown, label: string): number {
   return value;
 }
 
-export function serializeReviewCsv(actions: ReviewAction[]): string {
+export function serializeReviewCsv({ id, actions, blocking, readiness_override }: {
+  id: number;
+  actions: ReviewAction[];
+  blocking: ReviewNotice[];
+  readiness_override: boolean;
+}): string {
+  if (reviewBlocked(blocking, readiness_override)) {
+    throw new Error("Save a readiness override before exporting");
+  }
   const header = [
     "portfolio",
     "security",
@@ -27,33 +36,28 @@ export function serializeReviewCsv(actions: ReviewAction[]): string {
     "decision",
     "amount_eur",
     "estimated_units",
+    "snapshot_price_eur",
+    "snapshot_price_time",
+    "post_action_allocation",
+    "review_id",
     "note",
   ];
   const rows = actions
     .filter((action) => action.decision === "accepted" || action.decision === "adjusted")
     .map((action) => {
-      const amount =
-        action.decision === "adjusted"
-          ? finite(action.adjusted_amount, "Adjusted amount")
-          : finite(action.amount_eur, "Amount");
-      const units =
-        action.decision === "adjusted"
-          ? typeof action.snapshot_price_eur === "number" &&
-            Number.isFinite(action.snapshot_price_eur) &&
-            action.snapshot_price_eur > 0
-            ? finite(amount / action.snapshot_price_eur, "Estimated units").toString()
-            : ""
-          : action.estimated_units == null
-            ? ""
-            : finite(action.estimated_units, "Estimated units").toString();
+      const { amount, units, price, allocation } = reviewActionValues(action);
       return [
         safeText(action.portfolio),
         safeText(action.security),
         safeText(action.identifier),
         safeText(action.side),
         safeText(action.decision),
-        amount.toFixed(2),
-        units,
+        finite(amount, action.decision === "adjusted" ? "Adjusted amount" : "Amount").toFixed(2),
+        units == null ? "" : finite(units, "Estimated units").toString(),
+        price?.toString() ?? "",
+        safeText(action.snapshot_price_time),
+        allocation == null ? "" : finite(allocation, "Allocation").toString(),
+        finite(id, "Review ID").toString(),
         safeText(action.note),
       ];
     });
