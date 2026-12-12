@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 import math
@@ -11,8 +10,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.services.rebalance_service import (
     VALID_MODES,
-    calculate_detailed_rebalancing,
-    calculate_rebalancing,
+    calculate_plan,
 )
 
 
@@ -41,17 +39,20 @@ def _normalized_identifier(item: Dict[str, Any]) -> str:
     return "".join(str(identifier).upper().split())
 
 
+def _portfolio(item: Dict[str, Any]) -> str:
+    return str(item.get("portfolio") or item.get("portfolio_name") or "").strip().casefold()
+
+
 def stable_identity(item: Dict[str, Any], include_portfolio: bool = True) -> str:
     """Return the deterministic snapshot identity used for actions/fingerprints."""
-    portfolio = str(item.get("portfolio") or item.get("portfolio_name") or "").strip()
     identifier = _normalized_identifier(item)
     if identifier:
         base = f"id:{identifier}"
     else:
         source = str(item.get("source") or "unknown").strip().lower()
-        name = str(item.get("company") or item.get("name") or "").strip().casefold()
+        name = str(item.get("company") or item.get("name") or item.get("security") or "").strip().casefold()
         base = f"fallback:{source}:{name}"
-    return f"{portfolio.casefold()}|{base}" if include_portfolio else base
+    return f"{_portfolio(item)}|{base}" if include_portfolio else base
 
 
 def _canonical_hash(value: Any) -> str:
@@ -75,6 +76,8 @@ def mutable_input_fingerprint(
             "investment_type": item.get("investment_type"),
             "sector": item.get("sector"),
             "country": item.get("effective_country"),
+            **({"custom_eur": item.get("current_value"), "custom_date": item.get("custom_value_date")}
+               if item.get("value_source") == "custom" else {}),
         }
         for item in holdings
         if float(item.get("effective_shares") or 0) > 0
@@ -112,6 +115,12 @@ def _age_days(value: Any, now: datetime) -> Optional[float]:
     return max(0.0, (now - parsed).total_seconds() / 86400)
 
 
+def valuation_timestamp(holding: Dict[str, Any]) -> Optional[str]:
+    field = "custom_value_date" if holding.get("value_source") == "custom" else "last_updated"
+    parsed = _parse_time(holding.get(field))
+    return parsed.isoformat() if parsed else None
+
+
 def evaluate_readiness(
     holdings: List[Dict[str, Any]],
     allocation_tree: Dict[str, Any],
@@ -140,7 +149,7 @@ def evaluate_readiness(
             )
             continue
 
-        timestamp = holding.get("custom_value_date") if holding.get("value_source") == "custom" else holding.get("last_updated")
+        timestamp = valuation_timestamp(holding)
         age = _age_days(timestamp, now)
         if age is None:
             warnings.append(
@@ -155,6 +164,8 @@ def evaluate_readiness(
                 {"code": "stale_price", "holding": name, "age_days": round(age, 1), "message": f"{name}'s valuation is at least 90 days old"}
             )
 
+        if holding.get("value_source") == "custom":
+            continue
         currency = str(holding.get("currency") or "EUR").upper()
         provenance = fx_provenance.get(currency) or {"source": "missing"}
         if currency != "EUR" and provenance.get("source") in ("missing", "approximate"):
@@ -281,65 +292,57 @@ def build_recommendations(
     deployable_cash: Any,
     holdings: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Run the existing rebalancer over a deep copy and flatten executable rows."""
+    """Flatten the shared capital plan into executable review rows."""
     if mode not in VALID_MODES:
         raise ReviewValidationError(f"Invalid capital mode: {mode}")
     amount = _finite_number(deployable_cash, "deployable cash", 0)
-    portfolios = copy.deepcopy(allocation_tree.get("portfolios") or [])
-    rebalanced = calculate_rebalancing(portfolios, mode, amount)
     actions: List[Dict[str, Any]] = []
     gaps: List[Dict[str, Any]] = []
     prices = {
         stable_identity(item): item for item in (holdings or [])
     }
 
-    for portfolio in portfolios:
-        for sector in portfolio.get("sectors") or []:
-            for position in sector.get("positions") or []:
-                if position.get("isPlaceholder") or sector.get("isPlaceholder"):
-                    gaps.append(
-                        {
-                            "portfolio": portfolio.get("name"),
-                            "sector": sector.get("name"),
-                            "reason": "placeholder_target",
-                        }
-                    )
+    def trade_exclusion(name, position):
+        if not str(position.get("name") or "").strip():
+            return "missing_security"
+        identifier = _normalized_identifier(position)
+        holding = prices.get(stable_identity({"portfolio": name, "identifier": identifier})) if identifier else None
+        if holdings is not None and (
+            not holding or float(holding.get("effective_shares") or 0) <= 0
+            or float(holding.get("current_value") or 0) <= 0
+        ):
+            return "missing_executable_price"
+        return None
 
-    for portfolio in rebalanced:
+    plan = calculate_plan(allocation_tree.get("portfolios") or [], mode, amount,
+                          trade_exclusion=trade_exclusion)
+    for portfolio in plan["rebalanced"]:
+        if portfolio.get("zeroTarget"):
+            continue
         name = str(portfolio.get("name") or "")
-        detailed = calculate_detailed_rebalancing(
-            portfolio, float(portfolio.get("action") or 0), mode
-        )
+        detailed = portfolio["detailed"]
+        if detailed["unassignedTarget"]:
+            gaps.append({"portfolio": name, "reason": "unassigned_target",
+                         "amount_eur": detailed["unassignedTarget"]})
         for sector in detailed.get("sectors") or []:
             for position in sector.get("positions") or []:
-                if position.get("isPlaceholder") or sector.get("isPlaceholder"):
+                reason = position.get("excludedReason")
+                if reason in ("placeholder_target", "sector_above_target", "missing_position_data",
+                              "missing_security", "missing_executable_price"):
+                    gaps.append({"portfolio": name, "sector": sector.get("name"),
+                                 "security": position.get("name"), "identifier": position.get("identifier"),
+                                 "reason": reason, "amount_eur": position.get("skippedAction", position["gap"])})
                     continue
                 action = float(position.get("action") or 0)
-                if abs(action) <= 0.01:
+                if not action:
                     continue
                 security = str(position.get("name") or "").strip()
-                identifier = str(position.get("identifier") or "").strip().upper()
-                if not security:
-                    gaps.append(
-                        {"portfolio": name, "sector": sector.get("name"), "reason": "missing_security"}
-                    )
-                    continue
+                identifier = _normalized_identifier(position)
                 side = "buy" if action > 0 else "sell"
-                holding = prices.get(f"{name.casefold()}|id:{identifier}") if identifier else None
+                holding = prices.get(stable_identity({"portfolio": name, "identifier": identifier})) if identifier else None
                 unit_price = None
                 if holding and float(holding.get("effective_shares") or 0) > 0:
                     unit_price = float(holding.get("current_value") or 0) / float(holding["effective_shares"])
-                if holdings is not None and (unit_price is None or unit_price <= 0):
-                    gaps.append(
-                        {
-                            "portfolio": name,
-                            "sector": sector.get("name"),
-                            "security": security,
-                            "identifier": identifier or None,
-                            "reason": "missing_executable_price",
-                        }
-                    )
-                    continue
                 amount_eur = abs(action)
                 actions.append(
                     {
@@ -351,7 +354,7 @@ def build_recommendations(
                         "amount_eur": amount_eur,
                         "estimated_units": amount_eur / unit_price if unit_price and unit_price > 0 else None,
                         "snapshot_price_eur": unit_price,
-                        "snapshot_price_time": holding.get("last_updated") if holding else None,
+                        "snapshot_price_time": valuation_timestamp(holding) if holding else None,
                         "post_action_allocation": (
                             float(position.get("valueAfter") or 0)
                             / float(detailed.get("portfolioTargetValue") or 1)
@@ -370,7 +373,8 @@ def build_recommendations(
             item["side"],
         )
     )
-    return {"mode": mode, "actions": actions, "unresolved_gaps": gaps}
+    return {"mode": mode, "actions": actions, "unresolved_gaps": gaps,
+            "unallocated": plan["summary"]["unallocated"]}
 
 
 def preserve_decisions(
@@ -429,8 +433,14 @@ def apply_action_decision(
     return result
 
 
+def _decision_amount(action: Dict[str, Any]) -> float:
+    field = "adjusted_amount" if action["decision"] == "adjusted" else "amount_eur"
+    return _finite_number(action.get(field), "action amount", 0)
+
+
 def reconcile_cash(
-    current_cash: Any, contribution: Any, actions: List[Dict[str, Any]]
+    current_cash: Any, contribution: Any, actions: List[Dict[str, Any]],
+    mode: str = "new-with-sells",
 ) -> Dict[str, float]:
     cash = _finite_number(current_cash or 0, "current cash", 0)
     extra = _finite_number(contribution or 0, "contribution", 0)
@@ -439,12 +449,7 @@ def reconcile_cash(
     for item in actions:
         if item.get("decision") not in {"accepted", "adjusted"}:
             continue
-        amount = (
-            item.get("adjusted_amount")
-            if item.get("decision") == "adjusted"
-            else item.get("amount_eur")
-        )
-        amount = _finite_number(amount or 0, "action amount", 0)
+        amount = _decision_amount(item)
         if item.get("side") == "sell":
             sales += amount
         elif item.get("side") == "buy":
@@ -454,8 +459,53 @@ def reconcile_cash(
         "contribution": extra,
         "accepted_sales": sales,
         "accepted_buys": buys,
-        "remaining_cash": cash + extra + sales - buys,
+        "remaining_cash": (0 if mode == "existing-only" else cash + extra) + sales - buys,
     }
+
+
+def reconcile_decisions(payload: Dict[str, Any]) -> None:
+    """Rebuild funding and portfolio weights from frozen values and saved trades."""
+    snapshot, inputs = payload["snapshot"], payload["inputs"]
+    actions = payload["recommendations"]["actions"]
+    mode = inputs["mode"]
+    cash = reconcile_cash(snapshot["cash"], inputs["contribution"], actions, mode)
+    if mode == "new-only" and cash["accepted_sales"]:
+        raise ReviewValidationError("New-only mode does not allow sales")
+    if cash["remaining_cash"] < -0.005:
+        raise ReviewValidationError("Insufficient funds: accept a sale first or reduce purchases")
+
+    totals: Dict[str, float] = {}
+    values: Dict[str, float] = {}
+    for holding in snapshot["holdings"]:
+        portfolio = _portfolio(holding)
+        value = float(holding.get("current_value") or 0)
+        totals[portfolio] = totals.get(portfolio, 0) + value
+        identity = stable_identity(holding)
+        values[identity] = values.get(identity, 0) + value
+
+    purchases: Dict[str, float] = {}
+    for action in actions:
+        action.pop("final_allocation", None)
+        if action["decision"] not in {"accepted", "adjusted"}:
+            continue
+        identity, portfolio = stable_identity(action), _portfolio(action)
+        amount = _decision_amount(action)
+        if action["side"] == "sell":
+            if amount > values.get(identity, 0) + 1e-8:
+                raise ReviewValidationError("Sale exceeds the frozen holding value")
+            values[identity] = values.get(identity, 0) - amount
+            amount = -amount
+        else:
+            purchases[identity] = purchases.get(identity, 0) + amount
+        totals[portfolio] = totals.get(portfolio, 0) + amount
+    for action in actions:
+        if action["decision"] not in {"accepted", "adjusted"}:
+            continue
+        identity = stable_identity(action)
+        total = totals[_portfolio(action)]
+        value = values.get(identity, 0) + purchases.get(identity, 0)
+        action["final_allocation"] = max(0, value) / total * 100 if total > 1e-8 else 0
+    payload["cash_summary"] = cash
 
 
 def _group_by_identity(items: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
@@ -465,8 +515,8 @@ def _group_by_identity(items: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, 
     return groups
 
 
-def _unique_identifier_map(items: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    return {key: group[0] for key, group in _group_by_identity(items).items() if len(group) == 1}
+def _by_portfolio(group: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    return {_portfolio(item): item for item in group}
 
 
 def compare_snapshots(
@@ -477,7 +527,7 @@ def compare_snapshots(
         return {
             "baseline": True,
             "disclaimer": "Best-effort snapshot analysis, not transaction or tax accounting.",
-            "added": [], "closed": [], "renamed": [], "moved": [],
+            "added": [], "closed": [], "renamed": [], "moved": [], "ambiguous": [],
             "share_changes": [], "value_changes": [], "allocation_changes": [],
             "cash_change": 0, "rules_changed": False, "targets_changed": False,
             "new_breaches": [], "resolved_breaches": [],
@@ -485,9 +535,8 @@ def compare_snapshots(
 
     current_holdings = current.get("holdings") or []
     previous_holdings = previous.get("holdings") or []
-    current_map = _unique_identifier_map(current_holdings)
-    previous_map = _unique_identifier_map(previous_holdings)
-    common = sorted(set(current_map) & set(previous_map))
+    current_groups = _group_by_identity(current_holdings)
+    previous_groups = _group_by_identity(previous_holdings)
 
     def compact(item: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -496,8 +545,23 @@ def compare_snapshots(
             "portfolio": item.get("portfolio") or item.get("portfolio_name"),
         }
 
-    added = [compact(current_map[key]) for key in sorted(set(current_map) - set(previous_map))]
-    closed = [compact(previous_map[key]) for key in sorted(set(previous_map) - set(current_map))]
+    added, closed, ambiguous, pairs = [], [], [], []
+    for key in sorted(current_groups.keys() | previous_groups.keys()):
+        old, new = previous_groups.get(key, []), current_groups.get(key, [])
+        if not old:
+            added.extend(map(compact, new))
+        elif not new:
+            closed.extend(map(compact, old))
+        elif len(old) == len(new) == 1 and key.startswith("id:"):
+            pairs.append((old[0], new[0]))
+        else:
+            left, right = _by_portfolio(old), _by_portfolio(new)
+            if len(left) != len(old) or len(right) != len(new):
+                ambiguous.extend(map(compact, old + new))
+                continue
+            pairs.extend((left[p], right[p]) for p in sorted(left.keys() & right.keys()))
+            ambiguous.extend(compact(left[p]) for p in sorted(left.keys() - right.keys()))
+            ambiguous.extend(compact(right[p]) for p in sorted(right.keys() - left.keys()))
     renamed = []
     moved = []
     share_changes = []
@@ -506,30 +570,28 @@ def compare_snapshots(
     current_total = sum(float(item.get("current_value") or 0) for item in current_holdings)
     previous_total = sum(float(item.get("current_value") or 0) for item in previous_holdings)
 
-    for key in common:
-        after = current_map[key]
-        before = previous_map[key]
-        identifier = _normalized_identifier(after) or None
+    for before, after in pairs:
+        identity = compact(after)
         before_name = before.get("company") or before.get("name")
         after_name = after.get("company") or after.get("name")
         if before_name != after_name:
-            renamed.append({"identifier": identifier, "from": before_name, "to": after_name})
+            renamed.append({**identity, "from": before_name, "to": after_name})
         before_portfolio = before.get("portfolio") or before.get("portfolio_name")
         after_portfolio = after.get("portfolio") or after.get("portfolio_name")
         if before_portfolio != after_portfolio:
-            moved.append({"identifier": identifier, "from": before_portfolio, "to": after_portfolio})
+            moved.append({**identity, "from": before_portfolio, "to": after_portfolio})
         before_shares = float(before.get("effective_shares") or 0)
         after_shares = float(after.get("effective_shares") or 0)
         if before_shares != after_shares:
-            share_changes.append({"identifier": identifier, "from": before_shares, "to": after_shares})
+            share_changes.append({**identity, "from": before_shares, "to": after_shares})
         before_value = float(before.get("current_value") or 0)
         after_value = float(after.get("current_value") or 0)
         if before_value != after_value:
-            value_changes.append({"identifier": identifier, "from": before_value, "to": after_value})
+            value_changes.append({**identity, "from": before_value, "to": after_value})
         before_pct = before_value / previous_total * 100 if previous_total else 0
         after_pct = after_value / current_total * 100 if current_total else 0
         if round(before_pct, 8) != round(after_pct, 8):
-            allocation_changes.append({"identifier": identifier, "from": before_pct, "to": after_pct})
+            allocation_changes.append({**identity, "from": before_pct, "to": after_pct})
 
     current_breaches = {item.get("key"): item for item in current.get("breaches") or []}
     previous_breaches = {item.get("key"): item for item in previous.get("breaches") or []}
@@ -538,6 +600,7 @@ def compare_snapshots(
         "disclaimer": "Best-effort snapshot analysis, not transaction or tax accounting.",
         "added": added,
         "closed": closed,
+        "ambiguous": ambiguous,
         "renamed": renamed,
         "moved": moved,
         "share_changes": share_changes,
@@ -598,35 +661,32 @@ def reconcile_previous_actions(
             reconciled.append(item)
             continue
 
-        identity = stable_identity(
-            {
-                "identifier": action.get("identifier"),
-                "company": action.get("security"),
-                "source": "unknown",
-            },
-            include_portfolio=False,
-        )
+        identity = stable_identity(action, include_portfolio=False)
         before_matches = before_groups.get(identity) or []
         after_matches = after_groups.get(identity) or []
-        if len(before_matches) > 1 or len(after_matches) > 1:
+        left, right = _by_portfolio(before_matches), _by_portfolio(after_matches)
+        portfolio = _portfolio(action)
+        if not _normalized_identifier(action) and not (
+            action.get("source") and action.get("security") and portfolio and after_matches
+        ):
+            item.update(status="ambiguous", reason="missing_identity")
+            reconciled.append(item)
+            continue
+        if (len(left) != len(before_matches) or len(right) != len(after_matches)
+                or (max(len(left), len(right)) > 1 and left.keys() != right.keys())):
             item.update(status="ambiguous", reason="duplicate_identity")
             reconciled.append(item)
             continue
-        if len(before_matches) != 1:
+        if not before_matches:
             item.update(status="ambiguous", reason="missing_baseline")
             reconciled.append(item)
             continue
 
-        before = before_matches[0]
-        after = after_matches[0] if after_matches else None
-        if after is not None:
-            before_portfolio = str(before.get("portfolio") or before.get("portfolio_name") or "")
-            after_portfolio = str(after.get("portfolio") or after.get("portfolio_name") or "")
-            action_portfolio = str(action.get("portfolio") or "")
-            if before_portfolio != action_portfolio or after_portfolio != action_portfolio:
-                item.update(status="ambiguous", reason="portfolio_moved")
-                reconciled.append(item)
-                continue
+        before, after = left.get(portfolio), right.get(portfolio)
+        if not before or (right and not after):
+            item.update(status="ambiguous", reason="portfolio_moved")
+            reconciled.append(item)
+            continue
 
         before_shares = float(before.get("effective_shares") or 0)
         after_shares = float(after.get("effective_shares") or 0) if after else 0.0

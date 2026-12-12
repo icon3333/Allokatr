@@ -4,6 +4,8 @@ import {
   formatSimValue,
   getBaselineForItem,
   recalculatePercentageItem,
+  recalculateAllPercentageItems,
+  editOverlayAmount,
   getPercentDenominator,
   derivePercentFromEur,
   deriveEurFromPercent,
@@ -87,6 +89,32 @@ describe("getBaselineForItem", () => {
 });
 
 describe("recalculatePercentageItem", () => {
+  it("restores fixed amounts even with a derived percent and recalculates deliberate targets", () => {
+    const baseline = { ...portfolioData, portfolio_total: 1000 };
+    const target = editOverlayAmount(item(), "targetPercent", 10, baseline);
+    const saved = JSON.stringify([
+      editOverlayAmount(item(), "value", 100, baseline),
+      editOverlayAmount(target, "value", 50, baseline),
+      item({ value: 50, targetPercent: 50, valueMode: "absolute" }),
+      target,
+      item({ value: 250, targetPercent: 20 }),
+    ]);
+    for (const total of [1000, 2000]) {
+      const restored = recalculateAllPercentageItems(JSON.parse(saved),
+        { ...portfolioData, portfolio_total: total }, "overlay");
+      expect(restored.map(i => i.value)).toEqual([100, 50, 50, total === 1000 ? 111.11 : 222.22, total / 4]);
+    }
+  });
+
+  it("uses the current held ticker value rather than the saved lookup snapshot", () => {
+    const result = recalculatePercentageItem(
+      item({ existsInPortfolio: true, portfolioData: { id: 8, value: 500 }, targetPercent: 20 }),
+      { ...portfolioData, positions: [{ id: 8, ticker: "TST", name: "Test", value: 1000 }] },
+      "overlay"
+    );
+    expect(result.value).toBe(1250);
+  });
+
   it("computes required addition to reach target percent", () => {
     // Tech is 4000 of 10000 (40%). Target 50%:
     // x = (0.5*10000 - 4000) / (1 - 0.5) = 2000
@@ -172,6 +200,18 @@ describe("ensureItemPercentages", () => {
 });
 
 describe("calculateCombinedAllocations", () => {
+  it.each([900, 0])("with %i holdings plus cash, a new category stays at 10%", (holdings) => {
+    const data = { ...portfolioData, sectors: [], total_value: holdings, portfolio_total: holdings + 100 };
+    const addition = recalculatePercentageItem(
+      item({ source: "sector", targetPercent: 10 }), data, "overlay"
+    );
+    const chart = calculateCombinedAllocations([addition], data, "overlay", "global", null, 0);
+    expect(100 * chart.bySector.tech / chart.combinedTotal).toBeCloseTo(10, 2);
+    expect(chart.baselineTotal).toBe(holdings + 100);
+    expect(calculateCombinedAllocations([addition], data, "portfolio", "global", null, 0)
+      .combinedTotal).toBe(addition.value);
+  });
+
   it("overlay: merges baseline categories with simulated items", () => {
     const items = [item({ value: 1000, sector: "Tech", country: "USA", thesis: "Growth" })];
     const result = calculateCombinedAllocations(

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**Prismo** — a portfolio management app for Parqet and IBKR users. Flask JSON backend + Next.js frontend. Designed for **single-user homeserver deployment**.
+**Allokatr** — a portfolio management app for Parqet and IBKR users. Flask JSON backend + Next.js frontend. Designed for **single-user homeserver deployment**.
 
 **Philosophy**: 80/20 rule — simple, modular, elegant, efficient, robust.
 
@@ -23,6 +23,7 @@ cd frontend && npm run dev                     # Next.js on :3000, proxies /api 
 
 # Testing
 ./test.sh                                      # Full suite: pytest + tsc + vitest
+venv/bin/python -m tests.browser_account        # After frontend build + Playwright/Chromium install; owns 8065 and 3301
 venv/bin/python -m pip install --upgrade "pip>=26.1.2"
 venv/bin/python -m pip install -r requirements-dev.txt
 venv/bin/python -m pytest tests/ -q            # Backend only (in-memory SQLite)
@@ -65,7 +66,8 @@ The old Jinja `templates/` and `static/` directories were deleted in commit `488
 Modules of plain functions, not classes. Import the module (`from app.services import allocation_service`) — the package `__init__` re-exports nothing.
 
 - `allocation_service`: allocation targets, Stock/ETF/Crypto type constraints, recursive cap redistribution. Golden-fixture regression suite in `tests/test_allocation_parity.py`.
-- `rebalance_service`: the three capital modes (existing-only, new-only, new-with-sells)
+- `rebalance_service.calculate_plan`: shared Plan/Review calculation in integer cents (existing-only, new-only, new-with-sells). Summaries use executable trades. Review excludes missing frozen prices before final funding checks. Revalidate decisions at completion; keep completed payloads immutable.
+- `account_snapshot`: account archive 2.0, complete legacy 1.0 input. Parse before reserving SQLite's writer; check jobs, remap references, back up and replace under `BEGIN IMMEDIATE`. Never transfer identity or shared market prices.
 - `builder_service`: investment targets, budget planning, progress tracking
 - `company_service`: manual stock addition, identifier validation (yfinance), deletion
 - `monthly_review_service`: monthly review persistence and workflow; `monthly_review_snapshot`: pure snapshot identity, comparison, reconciliation, and recommendations (selected functions re-exported from the service for existing callers)
@@ -132,12 +134,12 @@ Two formats, auto-detected by `detect_csv_format()` in `parser.py`:
 - **Parqet** (semicolon-delimited): Transaction-based with buy/sell calculations
 - **IBKR Flex Query** (comma-delimited): Snapshot mode, uses `process_companies_snapshot()`
 
-Broker-scoped deletion: each import only removes positions from its own `source` type. Manual positions (`source='manual'`) are never deleted by imports. Protected identifier edits are preserved across reimports.
+`add` never removes missing positions. `replace` removes only missing or zero-share positions from the importing broker. Reject other modes, including `replace_all`. Manual positions and protected identifier edits survive. Commit holdings before refreshing prices. An interrupted quote stage produces a completed import receipt with `price_stage_failed`; recover review creation by job ID without resubmitting the CSV.
 
 ## Authentication
 
-All routes use `@require_auth` decorator (`app/decorators/auth.py`):
-- Sets `g.account_id` (always) and `g.account`
+Protected routes use `@require_auth` (`app/decorators/auth.py`):
+- Checks that the session's account still exists and sets `g.account_id`. The dashboard waits for account selection before mounting protected reads.
 - No password system — session-based account selection
 
 ## Error Handling
@@ -164,6 +166,8 @@ Two modes toggled in the header:
 Environment variables via `.env` (auto-generated on first run). See `config.py`. Key settings: `FLASK_ENV`, `APP_DATA_DIR` (default: `instance/`), `PRICE_UPDATE_INTERVAL_HOURS` (24), `BACKUP_INTERVAL_HOURS` (6), `SECRET_KEY` (auto-generated).
 
 ## Caching
+
+GET JSON responses use private ETag revalidation. The frontend memory cache owns the short TTL. Invalidated or superseded requests cannot update the cache, even when they finish last.
 
 Two caching layers:
 - **Flask-Caching (SimpleCache, in-memory)** — 15-min for stock prices, 1-hour for exchange rates (`app/cache.py`)

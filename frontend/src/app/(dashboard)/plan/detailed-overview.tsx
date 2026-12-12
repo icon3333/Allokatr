@@ -84,6 +84,15 @@ export function DetailedOverview({
             rebalancing breakdown.
           </p>
         )}
+        {rebalancedPortfolio?.zeroTarget && (
+          <p className="text-sm text-muted-foreground">No target allocation. Excluded from trading.</p>
+        )}
+        {detailed && detailed.unassignedTarget > 0 && (
+          <p className="text-sm text-amber">
+            Target without a position after limits:{" "}
+            <SensitiveValue>{fmt.currency.format(detailed.unassignedTarget)}</SensitiveValue>
+          </p>
+        )}
 
         {sectors.length > 0 && (
           <div className="flex gap-2">
@@ -146,6 +155,7 @@ export function DetailedOverview({
                       sector={sector}
                       isExpanded={isExpanded}
                       onToggle={() => toggleSector(sector.name)}
+                      totalCurrentValue={detailed.totalCurrentValue}
                       portfolioTargetValue={detailed.portfolioTargetValue}
                       totalValueAfter={detailed.totalValueAfter}
                     />
@@ -161,8 +171,8 @@ export function DetailedOverview({
                       {fmt.currency.format(detailed.totalCurrentValue)}
                     </SensitiveValue>
                   </TableCell>
-                  <TableCell className="text-right">100.0%</TableCell>
-                  <TableCell className="text-right">100.0%</TableCell>
+                  <TableCell className="text-right">{detailed.totalCurrentValue ? "100%" : "—"}</TableCell>
+                  <TableCell className="text-right">{detailed.portfolioTargetValue ? "100%" : "—"}</TableCell>
                   <TableCell className="text-right">
                     <SensitiveValue>
                       {fmt.currency.format(detailed.portfolioTargetValue)}
@@ -197,7 +207,7 @@ export function DetailedOverview({
                       {fmt.currency.format(detailed.totalValueAfter)}
                     </SensitiveValue>
                   </TableCell>
-                  <TableCell className="text-right">100.0%</TableCell>
+                  <TableCell className="text-right">{detailed.totalValueAfter ? "100%" : "—"}</TableCell>
                 </TableRow>
               </TableBody>
             </Table>
@@ -217,19 +227,21 @@ function SectorGroup({
   sector,
   isExpanded,
   onToggle,
+  totalCurrentValue,
   portfolioTargetValue,
   totalValueAfter,
 }: {
   sector: DetailedSector;
   isExpanded: boolean;
   onToggle: () => void;
+  totalCurrentValue: number;
   portfolioTargetValue: number;
   totalValueAfter: number;
 }) {
   const isMissing = sector.name === "Missing Positions";
   const sectorCurrentPct =
-    portfolioTargetValue > 0
-      ? sector.currentValue / portfolioTargetValue
+    totalCurrentValue > 0
+      ? sector.currentValue / totalCurrentValue
       : 0;
   const sectorTargetPct =
     portfolioTargetValue > 0
@@ -298,6 +310,7 @@ function SectorGroup({
           <PositionRow
             key={pos.name + idx}
             position={pos}
+            totalCurrentValue={totalCurrentValue}
             portfolioTargetValue={portfolioTargetValue}
             totalValueAfter={totalValueAfter}
           />
@@ -308,10 +321,12 @@ function SectorGroup({
 
 function PositionRow({
   position,
+  totalCurrentValue,
   portfolioTargetValue,
   totalValueAfter,
 }: {
   position: PortfolioPosition;
+  totalCurrentValue: number;
   portfolioTargetValue: number;
   totalValueAfter: number;
 }) {
@@ -322,7 +337,7 @@ function PositionRow({
   const posValueAfter = position.valueAfter ?? posCurrentValue;
 
   const currentPct =
-    portfolioTargetValue > 0 ? posCurrentValue / portfolioTargetValue : 0;
+    totalCurrentValue > 0 ? posCurrentValue / totalCurrentValue : 0;
   const targetPct =
     portfolioTargetValue > 0 ? posTargetValue / portfolioTargetValue : 0;
   const afterPct = totalValueAfter > 0 ? posValueAfter / totalValueAfter : 0;
@@ -395,6 +410,14 @@ function PositionRow({
       </TableCell>
       <TableCell className={cn("text-right", actionClass)}>
         <SensitiveValue>{actionText}</SensitiveValue>
+        {!!position.remainingGap && (
+          <div className="text-xs text-muted-foreground">
+            {position.excludedReason === "sector_above_target" && "Sector at or above target · "}
+            {position.excludedReason === "missing_position_data" && "Missing position data · "}
+            {position.remainingGap > 0 ? "Below" : "Above"} target:{" "}
+            <SensitiveValue>{fmt.currency.format(Math.abs(position.remainingGap))}</SensitiveValue>
+          </div>
+        )}
       </TableCell>
       <TableCell className="text-right">
         <SensitiveValue>

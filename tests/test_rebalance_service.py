@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from app.services.rebalance_service import (
+    calculate_plan,
     calculate_rebalancing,
     calculate_detailed_rebalancing,
 )
@@ -34,6 +35,111 @@ def position(name, current_value, target_allocation, **extra):
 def sector(name, positions):
     return {'name': name, 'companies': [],
             'positionCount': len(positions), 'positions': positions}
+
+
+@pytest.mark.parametrize("mode", ["new-only", "new-with-sells"])
+@pytest.mark.parametrize("current, cap, expected", [(1000, 100, 200), (0, 40, 80)])
+def test_real_tree_scales_constrained_targets(mode, current, cap, expected):
+    from app.services import allocation_service, rebalance_service
+    from app.services.monthly_review_snapshot import build_recommendations
+
+    rows = [dict(portfolio_id=1, portfolio_name="Solo", company_name="A", identifier="A",
+                 investment_type="Stock", sector="Tech", is_custom_value=True,
+                 custom_total_value=current, effective_shares=1)]
+    targets = [dict(name="Solo", allocation=100, desiredPositions=2, positions=[
+        dict(companyName="A", weight=100 if current else 80),
+        dict(isPlaceholder=True, weight=20),
+    ])]
+    rules = {"maxPerStock": cap}
+    holdings, builder = allocation_service.get_portfolio_positions(rows, targets, rules)
+    tree = allocation_service.calculate_allocation_targets_with_type_constraints(
+        holdings, builder, targets, current, rules)
+    before = copy.deepcopy(tree)
+    review = build_recommendations({"portfolios": tree}, mode, 200)
+    assert [(a["security"], a["amount_eur"]) for a in review["actions"]] == [("A", expected)]
+    plan = rebalance_service.calculate_plan(tree, mode, 200)
+    assert tree == before
+    entry, = plan["rebalanced"]
+    assert entry["action"] == entry["detailed"]["totalBuys"] == expected
+    assert plan["summary"]["unallocated"] == 200 - expected
+    if not current:
+        placeholder, = entry["detailed"]["sectors"][-1]["positions"]
+        assert placeholder["action"] == 0
+        assert placeholder["gap"] == 40
+        assert any(g["reason"] == "placeholder_target" for g in review["unresolved_gaps"])
+        assert entry["detailed"]["unassignedTarget"] == 80
+        assert review["unallocated"] == 120
+        assert any(g["reason"] == "unassigned_target" and g["amount_eur"] == 80
+                   for g in review["unresolved_gaps"])
+
+
+def test_no_capital_or_targets_never_creates_trades():
+    p = portfolio("Only", 100, 100, sectors=[sector("Tech", [position("A", 100, 100)])])
+    assert calculate_plan([p], "new-only", 0)["summary"]["totalBuys"] == 0
+    plan = calculate_plan([dict(p, targetWeight=0)], "new-with-sells", 200)
+    assert plan["summary"]["unallocated"] == 200
+    assert plan["rebalanced"][0]["detailed"]["remainingGap"] == 0
+
+
+def test_blocked_transfer_preserves_internal_trades_and_never_overspends():
+    rows = [
+        portfolio("Blocked", 800, 50, sectors=[
+            sector("Tech", [position("Excluded", 800, 0, targetValue=0)]),
+        ]),
+        portfolio("Under", 200, 50, sectors=[
+            sector("Tech", [position("A", 200, 20)]),
+            sector("Health", [position("B", 0, 80)]),
+        ]),
+    ]
+    plan = calculate_plan(rows, "existing-only", 1000)
+    assert plan["summary"]["totalBuys"] == plan["summary"]["totalSells"] == 100
+    assert plan["summary"]["unallocated"] == 0
+    assert [p["remainingGap"] for p in plan["rebalanced"]] == [-300, 300]
+
+
+def test_new_only_retains_unfunded_target_gap():
+    rows = [portfolio(name, value, 50, sectors=[sector("Tech", [position(name, value, 100)])])
+            for name, value in [("Large", 800), ("Small", 200)]]
+    plan = calculate_plan(rows, "new-only", 100)
+    for p in plan["rebalanced"]:
+        assert p["detailed"]["portfolioTargetValue"] == p["targetValue"] == 550
+        assert p["detailed"]["remainingGap"] == p["remainingGap"]
+        assert p["detailed"]["totalSells"] == 0
+
+
+def test_one_cent_cannot_exceed_a_half_cent_cap():
+    p = portfolio("Tiny", 0, 100, sectors=[sector("Tech", [
+        position("A", 0, 100, targetValue=0, constrainedWeight=50, is_capped=True),
+    ])])
+    plan = calculate_plan([p], "new-only", 0.01)
+    assert plan["summary"]["totalBuys"] == 0
+    assert plan["summary"]["unallocated"] == 0.01
+
+
+def test_review_does_not_count_an_unpriced_buy_as_spent():
+    from app.services.monthly_review_snapshot import build_recommendations
+
+    p = portfolio("Solo", 0, 100, sectors=[sector("Tech", [position("A", 0, 100, identifier="AAA")])])
+    review = build_recommendations({"portfolios": [p]}, "new-only", 100, holdings=[])
+    assert review["actions"] == []
+    assert review["unallocated"] == 100
+    gap, = review["unresolved_gaps"]
+    assert gap["reason"] == "missing_executable_price"
+    assert gap["amount_eur"] == 100
+
+
+def test_review_does_not_fund_a_buy_from_an_unpriced_sale():
+    from app.services.monthly_review_snapshot import build_recommendations
+
+    p = portfolio("Solo", 100, 100, sectors=[
+        sector("Tech", [position("A", 80, 50, identifier="AAA")]),
+        sector("Health", [position("B", 20, 50, identifier="BBB")]),
+    ])
+    holdings = [dict(portfolio="Solo", identifier="BBB", effective_shares=1, current_value=20)]
+    review = build_recommendations({"portfolios": [p]}, "existing-only", 0, holdings)
+    assert review["actions"] == []
+    assert review["unallocated"] == 0
+    assert any(g["reason"] == "missing_executable_price" for g in review["unresolved_gaps"])
 
 
 @pytest.fixture

@@ -3,6 +3,7 @@ import logging
 from flask import g, request
 
 from app.db_manager import query_db
+from app.utils.financial_inputs import nonnegative_number
 from app.utils.value_calculator import VALUE_INPUT_COLUMNS_SQL, calculate_item_value
 
 from app.decorators import require_auth
@@ -10,6 +11,17 @@ from app.repositories.simulation_repository import SimulationRepository
 from app.utils.response_helpers import error_response, not_found_response, success_response
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_amounts(data):
+    if "total_amount" in data:
+        data["total_amount"] = nonnegative_number(data["total_amount"], "Total amount")
+    for item in data.get("items") or []:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid simulation item")
+        for field in ("value", "targetPercent"):
+            if field in item:
+                item[field] = nonnegative_number(item[field], field)
 
 
 def _owns_portfolio(portfolio_id, account_id):
@@ -106,9 +118,11 @@ def simulator_simulation_create():
         if global_value_mode not in ('euro', 'percent'):
             return error_response("global_value_mode must be 'euro' or 'percent'", 400)
 
+        try:
+            _validate_amounts(data)
+        except ValueError as exc:
+            return error_response(str(exc), 400)
         total_amount = data.get('total_amount', 0)
-        if not isinstance(total_amount, (int, float)) or total_amount < 0:
-            total_amount = 0
 
         simulation_id = SimulationRepository.create(
             account_id=account_id,
@@ -218,10 +232,11 @@ def simulator_simulation_update(simulation_id: int):
         if global_value_mode is not None and global_value_mode not in ('euro', 'percent'):
             return error_response("global_value_mode must be 'euro' or 'percent'", 400)
 
+        try:
+            _validate_amounts(data)
+        except ValueError as exc:
+            return error_response(str(exc), 400)
         total_amount = data.get('total_amount')
-        if total_amount is not None:
-            if not isinstance(total_amount, (int, float)) or total_amount < 0:
-                total_amount = 0
 
         success = SimulationRepository.update(
             simulation_id=simulation_id,

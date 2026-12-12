@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils";
 import { parseSimValue, formatSimValue } from "@/lib/simulator-calc";
 import {
   resolveTargetPortfolioId,
-  computeAppliedPositions,
+  previewPositions,
 } from "@/lib/apply-to-plan";
 import { SaveDialog } from "./save-dialog";
 import { CloneDialog } from "./clone-dialog";
@@ -56,7 +56,7 @@ export function SimulatorHeader({ sim }: Props) {
     [applyTargetId, sim.portfolios, sim.currentClonedFromName]
   );
   const applyMapping = useMemo(
-    () => computeAppliedPositions(sim.items),
+    () => previewPositions(sim.items),
     [sim.items]
   );
 
@@ -123,7 +123,10 @@ export function SimulatorHeader({ sim }: Props) {
             }}
           >
             <SelectTrigger className="w-[180px]">
-              <SelectValue placeholder="Scope" />
+              <SelectValue>
+                {sim.scope === "global" ? "All Portfolios" :
+                  sim.portfolios.find((p) => Number(p.id) === sim.portfolioId)?.name ?? "Select portfolio"}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="global">All Portfolios</SelectItem>
@@ -173,7 +176,7 @@ export function SimulatorHeader({ sim }: Props) {
           }}
         >
           <SelectTrigger className="w-[200px]">
-            <SelectValue placeholder="Select simulation" />
+            <SelectValue>{sim.currentSimulationName || "Select simulation"}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="new">New Simulation</SelectItem>
@@ -312,7 +315,7 @@ export function SimulatorHeader({ sim }: Props) {
         mapping={applyMapping}
         onConfirm={() =>
           applyTargetId != null
-            ? sim.applyToPlan(applyTargetId, applyMapping.applied)
+            ? sim.applyToPlan(applyTargetId)
             : Promise.resolve(false)
         }
       />

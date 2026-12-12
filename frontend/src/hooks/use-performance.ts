@@ -168,7 +168,8 @@ export function usePerformance(): UsePerformanceReturn {
         id === "all" || list.some((p) => p.id === id);
       if (urlId && isKnown(urlId)) return urlId;
       if (saved && isKnown(saved)) return saved;
-      return list.length >= 2 ? "all" : list[0]?.id ?? "";
+      // Holdings without a portfolio do not appear in the picker.
+      return "all";
     },
     [],
   );
@@ -212,7 +213,7 @@ export function usePerformance(): UsePerformanceReturn {
   const isLoading =
     !stateLoaded ||
     portfoliosQuery.isLoading ||
-    (selectedPortfolioId !== "" && dataQuery.isLoading);
+    (!portfoliosQuery.error && (!selectedPortfolioId || dataQuery.isLoading));
 
   const error = portfoliosQuery.error ?? dataQuery.error;
 

@@ -260,23 +260,23 @@ function InlineNumberInput({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const edited = useRef(false);
 
   const display =
     value > 0
       ? `${prefix || ""}${formatSimValue(value)}${suffix || ""}`
       : `${prefix || ""}0${suffix || ""}`;
 
+  // Retyping the calculated EUR amount also means switching to fixed EUR.
   const commit = useCallback(() => {
     setEditing(false);
-    const parsed = parseSimValue(draft);
-    if (parsed !== value) onCommit(parsed);
-  }, [draft, value, onCommit]);
+    if (edited.current) onCommit(parseSimValue(draft));
+    edited.current = false;
+  }, [draft, onCommit]);
 
   // Flush a pending edit if a virtualized row unmounts before onBlur fires.
   useFlushOnUnmount(() => {
-    if (!editing) return;
-    const parsed = parseSimValue(draft);
-    if (parsed !== value) onCommit(parsed);
+    if (editing && edited.current) onCommit(parseSimValue(draft));
   });
 
   if (!editing) {
@@ -284,6 +284,7 @@ function InlineNumberInput({
       <span
         className="text-sm cursor-pointer hover:text-foreground tabular-nums"
         onClick={() => {
+          edited.current = false;
           setDraft(value > 0 ? formatSimValue(value) : "");
           setEditing(true);
           setTimeout(() => {
@@ -302,11 +303,15 @@ function InlineNumberInput({
       ref={inputRef}
       className="h-7 text-sm text-right w-[90px]"
       value={draft}
-      onChange={(e) => setDraft(e.target.value)}
+      onChange={(e) => {
+        edited.current = true;
+        setDraft(e.target.value);
+      }}
       onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === "Enter") commit();
         if (e.key === "Escape") {
+          edited.current = false;
           setEditing(false);
         }
       }}

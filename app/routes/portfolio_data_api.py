@@ -15,10 +15,11 @@ from app.utils.value_calculator import (
 from app.utils.portfolio_totals import get_portfolio_totals
 from app.utils.portfolio_utils import get_portfolio_data, has_companies_in_default
 from app.services import allocation_service
+from app.services.monthly_review_snapshot import valuation_timestamp
 from app.repositories.portfolio_repository import PortfolioRepository
 from app.cache import cache
 
-import copy
+from app.utils.financial_inputs import nonnegative_number
 import logging
 import json
 from typing import Dict, Any
@@ -290,41 +291,22 @@ def get_simulator_portfolio_data():
     logger.info("API request for allocate portfolio data")
 
     try:
-        account_id = g.account_id
-        result = _get_simulator_portfolio_data_internal(account_id)
-
+        from app.services.rebalance_service import VALID_MODES, calculate_plan
         mode = request.args.get('mode')
-        if mode:
-            from app.services.rebalance_service import (
-                VALID_MODES, calculate_rebalancing, calculate_detailed_rebalancing)
-            if mode not in VALID_MODES:
-                raise ValidationError(f'Invalid mode: {mode}')
-            amount = request.args.get('amount', 0, type=float) or 0
-            # The memoized base tree must not be mutated. We only add a
-            # top-level 'rebalanced' key and rebalance_service only reads
-            # (never mutates) the 'portfolios' entries, so a shallow top-level
-            # copy plus a deep copy of just 'portfolios' is sufficient — no need
-            # to deep-copy the large aliased 'companies'/'sectors'/'theses'.
-            result = dict(result)
-            result['portfolios'] = copy.deepcopy(result.get('portfolios') or [])
-            rebalanced = calculate_rebalancing(
-                result.get('portfolios') or [], mode, amount)
-            for entry in rebalanced:
-                entry['detailed'] = calculate_detailed_rebalancing(
-                    entry, entry.get('action') or 0, mode)
-            # Portfolios without a target allocation still get a (zero-action)
-            # detailed plan so the Detailed tab works before targets are set;
-            # zeroTarget entries are excluded from the plan table client-side.
-            included = {e['name'] for e in rebalanced}
-            for p in result.get('portfolios') or []:
-                if p.get('name') in included:
-                    continue
-                entry = dict(p)
-                entry.update({'targetValue': 0, 'discrepancy': 0,
-                              'action': 0, 'zeroTarget': True})
-                entry['detailed'] = calculate_detailed_rebalancing(entry, 0, mode)
-                rebalanced.append(entry)
-            result['rebalanced'] = rebalanced
+        if mode is not None and (mode not in VALID_MODES or len(request.args.getlist('mode')) != 1):
+            raise ValidationError('Invalid capital mode')
+        raw = request.args.get('amount', '0')
+        try:
+            amount = nonnegative_number(raw, "Investment amount")
+        except ValueError:
+            raise ValidationError('Invalid investment amount')
+        # The browser must be able to represent the amount in integer cents.
+        if len(request.args.getlist('amount')) > 1 or '_' in raw or amount * 100 >= 2**53:
+            raise ValidationError('Invalid investment amount')
+
+        result = dict(_get_simulator_portfolio_data_internal(g.account_id))
+        if mode is not None:
+            result.update(calculate_plan(result['portfolios'], mode, amount))
 
         return jsonify(result)
 
@@ -839,14 +821,14 @@ def get_portfolio_metrics():
         total_items = len(portfolio_data)
         health = int(((total_items - missing_prices) / total_items * 100) if total_items > 0 else 100)
 
-        last_updates = [item['last_updated'] for item in portfolio_data if item['last_updated'] is not None]
+        last_updates = map(valuation_timestamp, portfolio_data)
 
         return jsonify({
             'total_value': total_value,
             'total_items': total_items,
             'health': health,
             'missing_prices': missing_prices,
-            'last_update': max(last_updates) if last_updates else None
+            'last_update': max(filter(None, last_updates), default=None)
         })
 
     except (DataIntegrityError, ValidationError) as e:

@@ -122,10 +122,9 @@ def upload_csv_simple():
             logger.warning(f"CSV validation failed: {validation_message}")
             return validation_error_response('csv_file', validation_message)
 
-        # Get import mode (add, replace, or replace_all)
         mode = request.form.get('mode', 'replace')
-        if mode not in ('add', 'replace', 'replace_all'):
-            mode = 'replace'
+        if mode not in ('add', 'replace') or len(request.form.getlist('mode')) > 1:
+            return validation_error_response('mode', 'Choose add or replace')
         logger.info(f"Import mode: {mode}")
 
         # Start background processing

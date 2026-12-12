@@ -55,6 +55,7 @@ export interface ReviewAction {
   snapshot_price_eur?: number | null;
   snapshot_price_time?: string | null;
   post_action_allocation?: number | null;
+  final_allocation?: number | null;
   decision: ReviewDecision;
   adjusted_amount?: number;
   note: string;
@@ -76,6 +77,27 @@ export interface ReviewGap {
   reason: string;
 }
 
+interface HoldingChange {
+  identifier?: string | null;
+  portfolio?: string | null;
+  name?: string | null;
+  from?: string | number | null;
+  to?: string | number | null;
+}
+
+interface FollowUp {
+  action_key: string;
+  security: string;
+  identifier?: string | null;
+  portfolio: string;
+  side: string;
+  decision: ReviewDecision;
+  status: string;
+  reason?: string;
+  expected_units?: number;
+  observed_units?: number;
+}
+
 export interface MonthlyReviewPayload {
   payload_version: number;
   snapshot: {
@@ -91,21 +113,22 @@ export interface MonthlyReviewPayload {
   comparison: {
     baseline: boolean;
     disclaimer: string;
-    added: unknown[];
-    closed: unknown[];
-    renamed: unknown[];
-    moved: unknown[];
-    share_changes: unknown[];
-    value_changes: unknown[];
-    allocation_changes: unknown[];
+    added: HoldingChange[];
+    closed: HoldingChange[];
+    ambiguous?: HoldingChange[];
+    renamed: HoldingChange[];
+    moved: HoldingChange[];
+    share_changes: HoldingChange[];
+    value_changes: HoldingChange[];
+    allocation_changes: HoldingChange[];
     cash_change: number;
     rules_changed: boolean;
     targets_changed: boolean;
-    new_breaches: unknown[];
-    resolved_breaches: unknown[];
+    new_breaches: ReviewBreach[];
+    resolved_breaches: ReviewBreach[];
   };
   reconciliation: {
-    items: unknown[];
+    items: FollowUp[];
     disclaimer: string;
   };
   inputs: {

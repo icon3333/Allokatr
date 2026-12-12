@@ -1,4 +1,4 @@
-import type { SimulatorItem } from "@/types/simulator";
+import type { BaselinePosition, SimulatorItem } from "@/types/simulator";
 import type { BuilderPortfolio, BuilderRealPosition } from "@/types/builder";
 
 /**
@@ -23,44 +23,59 @@ export function resolveTargetPortfolioId(
   return items.every((i) => i.portfolio_id === first) ? first : null;
 }
 
-export interface AppliedPosition {
-  /**
-   * Real company id when the item is already held; otherwise a synthetic
-   * unique negative id. The Plan UI keys, edits and removes positions by
-   * companyId, so null would collide across all not-yet-held items.
-   */
+interface AppliedPosition {
   companyId: number;
   companyName: string;
   weight: number;
 }
 
-export interface ApplyMapping {
-  applied: AppliedPosition[];
-  /** Names of items with value <= 0, which are not applied. */
-  skipped: string[];
-}
+type PlanItem = Pick<SimulatorItem, "name" | "value" | "portfolioData" | "existsInPortfolio">
+  & { ticker?: string };
 
 /**
  * Map simulation items to builder positions. Weight = item value as a share
  * of the sum of positive values, in percent, rounded to 2 decimals. Items
  * with non-positive value are skipped.
  */
-export function computeAppliedPositions(
-  items: Pick<SimulatorItem, "name" | "value" | "portfolioData">[]
-): ApplyMapping {
+export function previewPositions(items: PlanItem[]) {
   const positive = items.filter((i) => (i.value || 0) > 0);
   const skipped = items
     .filter((i) => (i.value || 0) <= 0)
     .map((i) => i.name);
   const total = positive.reduce((sum, i) => sum + i.value, 0);
-  const applied = positive.map((i, idx) => ({
-    // Synthetic negative ids keep not-yet-held items individually
-    // addressable in the Plan UI (real DB ids are positive).
-    companyId: i.portfolioData?.id ?? -(idx + 1),
-    companyName: i.name,
-    weight: total > 0 ? Math.round((i.value / total) * 10000) / 100 : 0,
+  const rows = positive.map((item) => ({
+    item,
+    companyName: item.name || item.ticker || "Unnamed position",
+    weight: Math.round((item.value / total) * 10000) / 100,
+    unheld: !item.existsInPortfolio && item.portfolioData?.id == null,
   }));
-  return { applied, skipped };
+  return { rows, skipped };
+}
+
+export function computeAppliedPositions(items: PlanItem[], holdings: BaselinePosition[]) {
+  const { rows, skipped } = previewPositions(items);
+  const applied: AppliedPosition[] = [];
+  const unsupported: string[] = [];
+  const seen = new Set<number>();
+  for (const { item, companyName, weight, unheld } of rows) {
+    // Clones have no company ID. Resolve only an unambiguous match in the
+    // current target portfolio, never a saved lookup from another portfolio.
+    const id = item.portfolioData?.id;
+    const ticker = item.ticker === "—" ? null : item.ticker?.toUpperCase();
+    const matches = holdings.filter(p => {
+      if (id != null && p.id !== id) return false;
+      if (ticker) return p.ticker?.toUpperCase() === ticker;
+      return p.name === item.name;
+    });
+    const match = matches.length === 1 ? matches[0] : null;
+    if (unheld || !match?.id || match.id < 0 || seen.has(match.id)) {
+      unsupported.push(`${companyName} (${weight.toFixed(2)}%)`);
+      continue;
+    }
+    seen.add(match.id);
+    applied.push({ companyId: match.id, companyName: match.name, weight });
+  }
+  return { applied: unsupported.length ? [] : applied, skipped, unsupported };
 }
 
 /**
@@ -74,7 +89,7 @@ export function applyPositionsToBuilderPortfolios(
   targetPortfolioId: number,
   applied: AppliedPosition[]
 ): string | null {
-  if (!portfoliosJson) return null;
+  if (!portfoliosJson || !applied.length) return null;
   let portfolios: BuilderPortfolio[];
   try {
     portfolios = JSON.parse(portfoliosJson);

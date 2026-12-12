@@ -20,6 +20,7 @@ export interface SimulatorItem {
   country: string;
   value: number;
   targetPercent: number;
+  valueMode?: "absolute" | "percentage";
   source: ItemSource;
   portfolio_id: number | null;
   existsInPortfolio?: boolean;
@@ -58,6 +59,7 @@ export interface BaselineDimension {
 }
 
 export interface BaselinePosition {
+  id?: number;
   ticker?: string;
   identifier?: string;
   name: string;
@@ -75,6 +77,7 @@ export interface PortfolioData {
   positions: BaselinePosition[];
   total_value: number;
   portfolio_total: number;
+  cash?: number;
   investmentTargets?: InvestmentTargets | null;
 }
 

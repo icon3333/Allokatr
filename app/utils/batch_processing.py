@@ -200,6 +200,8 @@ def _run_csv_job(
                     'warnings': result.get('warnings', []),
                     'completed_at': datetime.now().astimezone().isoformat(),
                 }
+                if result.get('price_stage_failed'):
+                    receipt.update(price_stage_failed=True, message=message)
                 # Invalidate portfolio cache after successful CSV import
                 try:
                     from app.routes.portfolio_data_api import invalidate_portfolio_cache
@@ -234,7 +236,7 @@ def _run_csv_job(
                     job_id, 0,
                     {'receipt_version': 1, 'filename': filename, 'mode': mode,
                      'message': f"Processing failed: {message}"},
-                    "failed"
+                    "cancelled" if result.get("cancelled") else "failed"
                 )
                 
         except Exception as e:
@@ -267,6 +269,8 @@ def start_csv_processing_job(
     Starts a background thread to process the uploaded CSV file.
     Returns job_id for tracking progress.
     """
+    if mode not in ('add', 'replace'):
+        raise ValueError("Choose add or replace")
     app = current_app._get_current_object()  # type: ignore
     job_id = str(uuid.uuid4())
 

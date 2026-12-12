@@ -1,16 +1,35 @@
 from flask import (
-    Blueprint, request, session, jsonify
+    Blueprint, g, request, session, jsonify
 )
-from app.db_manager import execute_db, backup_database
+from app.db_manager import execute_db, backup_database, get_db
+from app.decorators import require_auth
+from app.services import account_snapshot
+from app.utils.response_helpers import conflict_response, not_found_response
 from app.exceptions import ValidationError, DataIntegrityError
 
 import sqlite3
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 
 logger = logging.getLogger('app.routes.account')
 
 account_bp = Blueprint('account', __name__)
+
+
+@account_bp.get('/export')
+@require_auth
+def export_account():
+    with get_db() as db:
+        db.execute("BEGIN")
+        archive = account_snapshot.export_snapshot(db, g.account_id)
+    if archive is None:
+        return not_found_response('account', g.account_id)
+    if any(job['status'] in ('pending', 'processing') for job in archive['data']['background_jobs']):
+        return conflict_response('Wait for the CSV import to finish before exporting')
+    response = jsonify(archive)
+    response.headers['Content-Disposition'] = 'attachment; filename="allokatr-account.json"'
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @account_bp.route('/create', methods=['POST'])
@@ -25,7 +44,7 @@ def create_account():
     try:
         backup_database()
 
-        created_at = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        created_at = datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S')
         execute_db(
             'INSERT INTO accounts (username, created_at) VALUES (?, ?)',
             [username, created_at]

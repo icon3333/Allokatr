@@ -4,10 +4,17 @@ from datetime import datetime
 from pathlib import Path
 import logging
 import threading
+import time
+from uuid import uuid4
 from flask import g, current_app
 
 # Configure logging
 logger = logging.getLogger(__name__)
+
+# Preserve SQLite's historical space-separated format without depending on
+# Python's deprecated default adapter. ISO timestamps can also carry offsets.
+sqlite3.register_adapter(datetime, lambda value: value.isoformat(" "))
+sqlite3.register_converter("timestamp", lambda value: datetime.fromisoformat(value.decode()))
 
 # Schema version that app/schema.sql produces. Bump it together with every new
 # migration in migrate_database(); a database built fresh from schema.sql is
@@ -21,6 +28,7 @@ MIN_MIGRATABLE_VERSION = 23
 # Store the database path when the app initializes
 _db_path = None
 _db_path_lock = threading.Lock()  # Thread safety for _db_path initialization
+_backup_publish_lock = threading.Lock()
 
 
 def _configure_connection(db, include_wal_optimizations=True):
@@ -298,7 +306,7 @@ def backup_database(prefix='backup'):
         os.makedirs(backup_dir, exist_ok=True)
 
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        final_filename = os.path.join(backup_dir, f"{prefix}_{timestamp}.db")
+        final_filename = os.path.join(backup_dir, f"{prefix}_{timestamp}_{uuid4().hex}.db")
         # Write to a temp name and rename only once the snapshot is complete,
         # so a hard shutdown mid-backup never leaves a torn *.db file that
         # looks like a valid backup. cleanup_old_backups ignores *.tmp.
@@ -315,14 +323,12 @@ def backup_database(prefix='backup'):
         finally:
             src.close()
 
-        os.rename(backup_filename, final_filename)
-        backup_filename = final_filename
-
-        logger.info(f"Database backed up successfully to {backup_filename}")
-
-        # Clean up old backups
-        cleanup_old_backups(backup_dir, current_app.config.get('MAX_BACKUP_FILES', 10), prefix=prefix)
-        return backup_filename
+        with _backup_publish_lock:
+            os.utime(backup_filename)
+            os.rename(backup_filename, final_filename)
+            cleanup_old_backups(backup_dir, current_app.config.get('MAX_BACKUP_FILES', 10), prefix=prefix)
+        logger.info(f"Database backed up successfully to {final_filename}")
+        return final_filename
     except Exception as e:
         logger.error(f"Database backup failed: {e}")
         # Never leave a partial snapshot behind that could be mistaken for a good backup
@@ -348,8 +354,12 @@ def cleanup_old_backups(directory, max_files=10, prefix='backup'):
         # Completed backups end in .db; *.tmp files are in-progress or torn
         # snapshots — never counted as backups, and stale ones are removed.
         backup_files = [p for p in entries if p.endswith(".db")]
-        for stale_tmp in (p for p in entries if p.endswith(".tmp")):
+        # A concurrent SQLite backup can be writing a different temp file.
+        cutoff = time.time() - 24 * 3600
+        for stale_tmp in (p for p in entries if p.endswith(".db.tmp")):
             try:
+                if os.path.getmtime(stale_tmp) >= cutoff:
+                    continue
                 os.remove(stale_tmp)
                 logger.info(f"Removed stale temp backup: {stale_tmp}")
             except OSError:

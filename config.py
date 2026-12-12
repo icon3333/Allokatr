@@ -48,6 +48,10 @@ class Config:
     DB_BACKUP_DIR = os.environ.get('DB_BACKUP_DIR', os.path.join(APP_DATA_DIR, 'backups'))
     MAX_BACKUP_FILES = int(os.environ.get('MAX_BACKUP_FILES', '10'))
     BACKUP_INTERVAL_HOURS = int(os.environ.get('BACKUP_INTERVAL_HOURS', '6'))  # Automatic backup every N hours
+    if MAX_BACKUP_FILES < 1:
+        raise ValueError("MAX_BACKUP_FILES must be at least 1")
+    if BACKUP_INTERVAL_HOURS < 1:
+        raise ValueError("BACKUP_INTERVAL_HOURS must be at least 1")
 
     # Market data settings (configurable via environment variables)
     PRICE_UPDATE_INTERVAL = timedelta(hours=int(os.environ.get('PRICE_UPDATE_INTERVAL_HOURS', '24')))

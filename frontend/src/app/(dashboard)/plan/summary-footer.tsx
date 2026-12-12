@@ -2,38 +2,17 @@
 
 import { SensitiveValue } from "@/components/domain/anonymous-mode";
 import { eur } from "@/lib/format";
-import type { RebalancedPortfolio, RebalanceMode } from "@/types/portfolio";
+import type { RebalanceSummary } from "@/types/portfolio";
 
 interface SummaryFooterProps {
-  rebalanced: RebalancedPortfolio[];
-  mode: RebalanceMode;
-  investmentAmount: number;
+  summary: RebalanceSummary;
 }
 
 export function SummaryFooter({
-  rebalanced,
-  mode,
-  investmentAmount,
+  summary,
 }: SummaryFooterProps) {
-  if (rebalanced.length === 0) return null;
-
-  const totalCurrentValue = rebalanced.reduce(
-    (sum, p) => sum + (p.currentValue || 0),
-    0
-  );
-
-  let totalBuys = 0;
-  let totalSells = 0;
-  for (const p of rebalanced) {
-    if (p.action > 0.01) totalBuys += p.action;
-    else if (p.action < -0.01) totalSells += Math.abs(p.action);
-  }
-
+  const { totalCurrentValue, totalBuys, totalSells, totalValueAfter, unallocated } = summary;
   const netCapital = totalBuys - totalSells;
-  const newTotalValue =
-    mode === "existing-only"
-      ? totalCurrentValue
-      : totalCurrentValue + investmentAmount;
 
   return (
     <div className="border border-border bg-card p-4 space-y-1.5 text-sm">
@@ -50,7 +29,11 @@ export function SummaryFooter({
       )}
 
       <Row label="New Portfolio Value">
-        <SensitiveValue>{eur(newTotalValue)}</SensitiveValue>
+        <SensitiveValue>{eur(totalValueAfter)}</SensitiveValue>
+      </Row>
+
+      <Row label="Unallocated cash">
+        <SensitiveValue>{eur(unallocated)}</SensitiveValue>
       </Row>
 
       {(totalBuys > 0 || totalSells > 0) && (

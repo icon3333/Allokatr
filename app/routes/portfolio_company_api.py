@@ -4,6 +4,7 @@ from flask import request, jsonify, g
 from app.db_manager import query_db, execute_db, get_db, backup_database
 from app.decorators import require_auth
 from app.utils.db_utils import update_price_in_db
+from app.utils.financial_inputs import nonnegative_number
 from app.utils.yfinance_utils import get_isin_data
 from app.utils.response_helpers import success_response, error_response, validation_error_response
 from app.exceptions import ValidationError, DataIntegrityError
@@ -16,12 +17,24 @@ from typing import Dict, List
 
 logger = logging.getLogger(__name__)
 
+
+def _validate_amounts(data):
+    for field in ('shares', 'override_share', 'custom_total_value', 'custom_price_eur'):
+        if data.get(field) is not None:
+            data[field] = nonnegative_number(data[field], field)
+
+
 def _apply_company_update(cursor, company_id, data, account_id):
     """
     Internal helper to update company and share data.
 
     Security: Only whitelisted fields are processed to prevent SQL injection.
     """
+    try:
+        _validate_amounts(data)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+
     # Whitelist of allowed fields that can be updated via this function
     ALLOWED_FIELDS = {
         'identifier', 'name', 'sector', 'thesis', 'portfolio', 'investment_type',
@@ -410,42 +423,10 @@ def _validate_batch_updates(updates: List[Dict], account_id: int) -> tuple:
             })
             continue
 
-        # Validate data types if shares provided
-        if 'shares' in item:
-            try:
-                shares_val = item['shares']
-                if shares_val is not None:
-                    shares_float = float(shares_val)
-                    if shares_float < 0:
-                        validation_errors.append({
-                            'index': idx,
-                            'company': company_name,
-                            'error': f'Shares cannot be negative: {shares_val}'
-                        })
-            except (ValueError, TypeError):
-                validation_errors.append({
-                    'index': idx,
-                    'company': company_name,
-                    'error': f'Invalid shares value: {item["shares"]}'
-                })
-
-        if 'override_share' in item:
-            try:
-                override_val = item['override_share']
-                if override_val is not None:
-                    override_float = float(override_val)
-                    if override_float < 0:
-                        validation_errors.append({
-                            'index': idx,
-                            'company': company_name,
-                            'error': f'Override shares cannot be negative: {override_val}'
-                        })
-            except (ValueError, TypeError):
-                validation_errors.append({
-                    'index': idx,
-                    'company': company_name,
-                    'error': f'Invalid override_share value: {item["override_share"]}'
-                })
+        try:
+            _validate_amounts(item)
+        except ValueError as exc:
+            validation_errors.append({'index': idx, 'company': company_name, 'error': str(exc)})
 
     # Return validation results
     if validation_errors:
@@ -499,7 +480,8 @@ def update_portfolio_api():
         # PHASE 2: TRANSACTION
         # Create backup before any changes
         try:
-            backup_database()
+            if not backup_database():
+                return error_response("Safety backup failed. No changes were made.", 503)
         except Exception as e:
             logger.error(f"Failed to create database backup: {e}")
             raise DataIntegrityError('Failed to create database backup before update')
@@ -702,7 +684,8 @@ def manage_portfolios():
 
     try:
         # Create backup
-        backup_database()
+        if not backup_database():
+            return error_response("Safety backup failed. No changes were made.", 503)
 
         if action == 'add':
             portfolio_name = normalize_portfolio(request.form.get('add_portfolio_name', ''))

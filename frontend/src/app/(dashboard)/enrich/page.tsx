@@ -37,10 +37,11 @@ function EnrichPageInner() {
   const router = useRouter();
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [showCsvDialog, setShowCsvDialog] = useState(false);
-  const handleCsvComplete = useCallback(async (handoffUrl: string) => {
+  const handleCsvComplete = useCallback(async (handoffUrl: string, signal: AbortSignal) => {
     await refreshData();
-    setShowCsvDialog(false);
+    if (signal.aborted) return;
     router.push(handoffUrl);
+    setShowCsvDialog(false);
   }, [refreshData, router]);
 
   // Extract unique country options from data

@@ -10,13 +10,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import type { ApplyMapping } from "@/lib/apply-to-plan";
+import type { previewPositions } from "@/lib/apply-to-plan";
 
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   targetPortfolioName: string;
-  mapping: ApplyMapping;
+  mapping: ReturnType<typeof previewPositions>;
   onConfirm: () => Promise<boolean>;
 }
 
@@ -28,6 +28,7 @@ export function ApplyToPlanDialog({
   onConfirm,
 }: Props) {
   const [loading, setLoading] = useState(false);
+  const blocked = mapping.rows.some(row => row.unheld);
 
   const handleConfirm = async () => {
     if (loading) return;
@@ -43,18 +44,20 @@ export function ApplyToPlanDialog({
         <DialogHeader>
           <DialogTitle>Apply to Plan</DialogTitle>
           <DialogDescription>
-            Replace the positions of “{targetPortfolioName}” in the Plan with
-            these weights.
+            {blocked
+              ? `Plan unchanged. Remove unheld positions or set their amounts to zero before applying to “${targetPortfolioName}”.`
+              : `Replace the positions of “${targetPortfolioName}” in the Plan with these weights.`}
           </DialogDescription>
         </DialogHeader>
 
         <div className="max-h-64 overflow-y-auto space-y-1">
-          {mapping.applied.map((p) => (
+          {mapping.rows.map((p, index) => (
             <div
-              key={p.companyName}
+              key={index}
               className="flex items-center justify-between text-sm"
             >
               <span className="truncate">{p.companyName}</span>
+              {p.unheld && <span className="text-amber text-xs">Not held</span>}
               <span className="font-mono text-muted-foreground ml-3">
                 {p.weight.toFixed(2)}%
               </span>
@@ -81,7 +84,7 @@ export function ApplyToPlanDialog({
           </Button>
           <Button
             onClick={handleConfirm}
-            disabled={loading || mapping.applied.length === 0}
+            disabled={loading || blocked || mapping.rows.length === 0}
           >
             {loading && (
               <span className="font-mono text-micro uppercase tracking-[0.12em] text-amber">

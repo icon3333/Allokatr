@@ -36,36 +36,51 @@ describe("resolveTargetPortfolioId", () => {
 });
 
 describe("computeAppliedPositions", () => {
+  const held = [
+    { id: 1, name: "A", ticker: "AAA", value: 100 },
+    { id: 2, name: "B", ticker: "BBB", value: 200 },
+  ];
+
+  it("blocks the whole transfer for a 40% unheld or stale position", () => {
+    for (const portfolioData of [null, { id: 3, value: 40 }]) {
+      const result = computeAppliedPositions([
+        { name: "A", value: 60, portfolioData: { id: 1, value: 100 } },
+        { name: "New", ticker: "NEW", value: 40, portfolioData },
+      ], held);
+      expect(result.applied).toEqual([]);
+      expect(result.unsupported).toEqual(["New (40.00%)"]);
+      expect(applyPositionsToBuilderPortfolios('[{"id":5}]', 5, result.applied)).toBeNull();
+    }
+  });
+
   it("normalizes weights to 100% over positive values, 2 decimals", () => {
     const { applied, skipped } = computeAppliedPositions([
       { name: "A", value: 100, portfolioData: { id: 1, value: 100 } },
-      { name: "B", value: 200, portfolioData: null },
+      { name: "B", ticker: "BBB", value: 200, existsInPortfolio: true },
       { name: "C", value: 0, portfolioData: null },
-    ]);
+    ], held);
     expect(skipped).toEqual(["C"]);
     expect(applied).toEqual([
       { companyId: 1, companyName: "A", weight: 33.33 },
-      // Not-yet-held items get synthetic unique negative ids so the Plan UI
-      // can address each row individually.
-      { companyId: -2, companyName: "B", weight: 66.67 },
+      { companyId: 2, companyName: "B", weight: 66.67 },
     ]);
   });
 
   it("skips negative values", () => {
     const { applied, skipped } = computeAppliedPositions([
-      { name: "A", value: 50, portfolioData: null },
+      { name: "A", value: 50, portfolioData: { id: 1, value: 100 } },
       { name: "B", value: -10, portfolioData: null },
-    ]);
+    ], held);
     expect(skipped).toEqual(["B"]);
     expect(applied).toEqual([
-      { companyId: -1, companyName: "A", weight: 100 },
+      { companyId: 1, companyName: "A", weight: 100 },
     ]);
   });
 
   it("handles all non-positive values", () => {
     const { applied, skipped } = computeAppliedPositions([
       { name: "A", value: 0, portfolioData: null },
-    ]);
+    ], held);
     expect(applied).toEqual([]);
     expect(skipped).toEqual(["A"]);
   });

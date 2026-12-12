@@ -194,6 +194,103 @@ def test_csv_review_failure_keeps_import_completed_and_reports_retry_token(
     }
 
 
+@pytest.mark.parametrize("capture_fails", [False, True])
+def test_quote_stage_failure_keeps_receipt_and_review(app, db, monkeypatch, capture_fails):
+    from app.services import monthly_review_service
+    from app.utils.batch_processing import _run_csv_job
+
+    account_id = seed_account(db)
+    db.execute("""INSERT INTO background_jobs (id, name, account_id, status, total)
+                  VALUES ('quotes', 'csv_upload', ?, 'processing', 100)""", [account_id])
+    db.commit()
+    invalidated = []
+    monkeypatch.setattr("app.routes.portfolio_data_api.invalidate_portfolio_cache", invalidated.append)
+
+    def broken_quotes(*args):
+        raise RuntimeError("quote stage down")
+
+    monkeypatch.setattr("app.utils.csv_processing.update_prices_from_csv", broken_quotes)
+    csv = "date;price;shares;type;holdingname;identifier\n01.07.2026;10;1;buy;New;NEW\n"
+    with monkeypatch.context() as capture:
+        if capture_fails:
+            def unavailable(*args, **kwargs):
+                raise RuntimeError("capture unavailable")
+            capture.setattr(monthly_review_service, "create_draft", unavailable)
+        _run_csv_job(app, account_id, csv, "quotes", mode="add")
+    job = get_job_status("quotes", account_id)
+    assert db.execute("SELECT name FROM companies").fetchone()["name"] == "New"
+    assert job["status"] == "completed"
+    assert invalidated == [account_id]
+    receipt = job["results"]
+    assert receipt["holdings"]["added"] == ["New"]
+    assert receipt["price_stage_failed"] and receipt["warnings"]
+    if capture_fails:
+        assert receipt["review_creation"]["retry_token"] == "quotes"
+    else:
+        assert receipt["review_id"]
+    review = monthly_review_service.create_draft(account_id, source_job_id="quotes")
+    assert review["payload"]["snapshot"]["receipt"]["price_stage_failed"]
+    assert db.execute("SELECT COUNT(*) FROM monthly_reviews").fetchone()[0] == 1
+    assert db.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_csv_stops_before_commit_without_leaving_partial_writes(db, cancelled):
+    from app.utils.portfolio_processing import process_csv_data_background
+
+    account_id = seed_account(db)
+    db.execute("""INSERT INTO background_jobs (id, name, account_id, status, total)
+                  VALUES ('stop', 'csv_upload', ?, ?, 100)""",
+               [account_id, "cancelled" if cancelled else "processing"])
+    db.execute("""CREATE TEMP TRIGGER fail_shares BEFORE INSERT ON company_shares
+                  BEGIN SELECT RAISE(ABORT, 'shares rejected'); END""")
+    db.commit()
+    csv = "date;price;shares;type;holdingname;identifier\n01.07.2026;10;1;buy;New;NEW\n"
+    success, message, _ = process_csv_data_background(account_id, csv, "stop", mode="add")
+    assert not success
+    assert ("cancelled" if cancelled else "shares rejected") in message
+    assert not db.in_transaction
+    assert db.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM portfolios").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("size", [10, 500])
+def test_slow_csv_sql_budget(app, db, monkeypatch, size):
+    from app.utils.portfolio_processing import process_csv_data_background
+
+    account_id = seed_account(db)
+    db.execute("""INSERT INTO background_jobs (id, name, account_id, status, total)
+                  VALUES ('slow', 'csv_upload', ?, 'processing', 100)""", [account_id])
+    db.commit()
+    # Cross the progress throttle while holding SQLite's writer lock.
+    def pause():
+        time.sleep(1.05)
+        return 0
+
+    db.create_function("pause", 0, pause)
+    db.execute("""CREATE TEMP TRIGGER slow AFTER INSERT ON companies
+                  WHEN NEW.name = 'Co0' BEGIN SELECT pause(); END""")
+    quotes = []
+    monkeypatch.setattr("app.utils.csv_processing.price_updater._fetch_and_update_price",
+                        lambda symbol: quotes.append(symbol) or True)
+    csv = "date;price;shares;type;holdingname;identifier\n" + "".join(
+        f"01.07.2026;10;1;buy;Co{i};ID{i}\n" for i in range(size)
+    )
+    queries = []
+    db.set_trace_callback(queries.append)
+    start = time.monotonic()
+    success, message, result = process_csv_data_background(account_id, csv, "slow", mode="add")
+    elapsed = time.monotonic() - start
+    db.set_trace_callback(None)
+    reads = sum(q.strip().upper().startswith("SELECT") for q in queries)
+    print(f"{size} positions: {reads} SELECTs, {elapsed:.3f}s including pause")
+    assert success, message
+    assert result["counts"]["added"] == size
+    assert set(quotes) == {f"ID{i}" for i in range(size)}
+    assert reads < 20
+    assert elapsed < 5
+
+
 def test_failed_csv_import_does_not_create_review(app, db, monkeypatch):
     import app.utils.batch_processing as batch_processing
     import app.utils.portfolio_processing as portfolio_processing

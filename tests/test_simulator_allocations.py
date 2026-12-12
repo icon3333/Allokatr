@@ -1,6 +1,24 @@
 """Allocation categories and Builder progress share one calculation path."""
 
-from app.routes.portfolio_simulator_api import _allocation_breakdown, _investment_progress
+from app.routes.portfolio_simulator_api import (
+    _allocation_breakdown, _investment_progress, simulator_portfolio_allocations,
+)
+from tests.conftest import seed_account
+
+
+def test_cash_only_overlay(app, db):
+    account_id = seed_account(db)
+    db.execute("UPDATE accounts SET cash = 100 WHERE id = ?", [account_id])
+    db.commit()
+    app.secret_key = "local-smoke-only"
+    app.add_url_rule("/allocations", view_func=simulator_portfolio_allocations)
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["account_id"] = account_id
+    data = client.get("/allocations?scope=global").get_json()["data"]
+    assert data["total_value"] == 0
+    assert data["positions"] == []
+    assert data["portfolio_total"] == data["cash"] == 100
 
 
 def test_allocation_breakdown_preserves_fallbacks_order_and_cash_denominator():

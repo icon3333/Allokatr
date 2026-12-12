@@ -213,7 +213,7 @@ export const TableRow = React.memo(function TableRow({
           }}
         >
           <SelectTrigger className="h-6 w-28">
-            <SelectValue />
+            <SelectValue>{item.portfolio || "—"}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="__none__">-</SelectItem>
@@ -251,7 +251,7 @@ export const TableRow = React.memo(function TableRow({
           }}
         >
           <SelectTrigger className="h-6 w-20">
-            <SelectValue />
+            <SelectValue>{item.investment_type || "—"}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="__none__">-</SelectItem>
@@ -272,7 +272,7 @@ export const TableRow = React.memo(function TableRow({
             }}
           >
             <SelectTrigger className={`h-6 w-32 ${item.country_manually_edited ? "text-amber-400" : ""}`}>
-              <SelectValue />
+              <SelectValue>{item.effective_country || "—"}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="__none__">-</SelectItem>

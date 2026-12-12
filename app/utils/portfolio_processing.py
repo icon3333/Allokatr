@@ -7,7 +7,6 @@ price_updater), plus database-backed progress tracking for background jobs.
 """
 
 import logging
-import threading
 import time
 
 from app.db_manager import backup_database, get_db
@@ -15,33 +14,9 @@ from app.exceptions import CSVProcessingError
 
 logger = logging.getLogger(__name__)
 
-# Thread-local storage for database connections
-_thread_local_db = threading.local()
 
-
-def get_thread_db():
-    """Get or create database connection for current thread."""
-    if not hasattr(_thread_local_db, 'connection'):
-        from app.db_manager import get_background_db
-        # journal_mode/busy_timeout already set by _configure_connection in get_background_db
-        _thread_local_db.connection = get_background_db()
-    return _thread_local_db.connection
-
-
-def close_thread_db():
-    """Close thread-local database connection."""
-    if hasattr(_thread_local_db, 'connection'):
-        try:
-            _thread_local_db.connection.close()
-        except Exception as e:
-            logger.warning(f"Error closing thread-local DB connection: {e}")
-        finally:
-            del _thread_local_db.connection
-
-
-# Progress update throttling
-_last_progress_update = {}  # job_id -> timestamp
-_progress_update_lock = threading.Lock()
+class _ImportCancelled(Exception):
+    pass
 
 
 def process_csv_data(account_id: int, file_content: str, progress_callback=None, mode: str = 'replace'):
@@ -52,8 +27,7 @@ def process_csv_data(account_id: int, file_content: str, progress_callback=None,
         account_id: Account ID for this import
         file_content: Raw CSV file content
         progress_callback: Optional callback(current, total, message, status)
-        mode: Import mode - 'add' (no deletions), 'replace' (delete missing positions),
-              or 'replace_all' (full wipe - delete ALL positions before importing)
+        mode: 'add' (no deletions) or 'replace' (remove missing/zero positions for this broker)
 
     Returns:
         Tuple[bool, str, dict]: (success, message, details)
@@ -70,6 +44,9 @@ def process_csv_data(account_id: int, file_content: str, progress_callback=None,
     )
     from app.utils.csv_processing.portfolio_handler import get_existing_overrides, get_user_edit_data
     from app.utils.csv_processing.share_calculator import identify_companies_to_remove
+
+    if mode not in ('add', 'replace'):
+        return False, "Choose add or replace", {}
 
     db = None
     cursor = None
@@ -144,10 +121,6 @@ def process_csv_data(account_id: int, file_content: str, progress_callback=None,
         if mode == 'add':
             companies_to_remove = set()
             logger.info("Add mode: skipping company removal")
-        elif mode == 'replace_all':
-            # Full wipe: mark ALL existing companies for removal
-            companies_to_remove = set(existing_company_map.keys())
-            logger.info(f"Replace All mode: marking all {len(companies_to_remove)} existing companies for removal")
         else:
             csv_company_names = set(df['holdingname'])
             db_company_names = {company['name'] for company in existing_company_map.values()}
@@ -171,34 +144,11 @@ def process_csv_data(account_id: int, file_content: str, progress_callback=None,
             cursor=cursor,
             progress_callback=progress_callback,
             source=source,
-            force_remove_all=(mode == 'replace_all')
         )
 
         # Seed market prices from IBKR data for immediate display
         if csv_format == 'ibkr':
             _seed_ibkr_prices(company_positions, cursor)
-
-        # Commit changes
-        db.commit()
-
-        logger.info(
-            f"Database commit completed - added: {len(results['added'])}, "
-            f"updated: {len(results['updated'])}, removed: {len(results['removed'])}"
-        )
-
-        # Step 8: Update prices
-        logger.info("Step 6: Updating prices from external APIs...")
-        if progress_callback:
-            progress_callback(80, 100, "Starting price updates...", "processing")
-
-        positions_for_price_update = results['added'] + results['updated']
-        failed_prices = update_prices_from_csv(
-            account_id, positions_for_price_update, progress_callback
-        )
-
-        # Final completion
-        if progress_callback:
-            progress_callback(100, 100, "CSV import completed successfully!", "completed")
 
         # Build result message
         format_label = csv_format.upper()
@@ -241,36 +191,54 @@ def process_csv_data(account_id: int, file_content: str, progress_callback=None,
                 "share movement intersects a manual override"
             )
 
-        return True, message, {
+        details = {
             'added': results['added'],
             'updated': results['updated'],
             'removed': results['removed'],
-            'failed_prices': failed_prices,
+            'failed_prices': [],
             'format': csv_format,
             'counts': counts,
             'warnings': warnings,
         }
 
-    except ValueError as e:
-        # Validation errors from parsing
-        logger.error(f"Validation error in CSV: {str(e)}")
-        if progress_callback:
-            progress_callback(0, 1, f"Validation error: {str(e)}", "failed")
+        db.commit()
+
+    except _ImportCancelled:
         if db:
             db.rollback()
-        return False, str(e), {}
-
+        return False, "Upload cancelled", {"cancelled": True}
     except Exception as e:
         logger.error(f"Error processing CSV: {str(e)}", exc_info=True)
-        if progress_callback:
-            progress_callback(0, 1, f"Error: {str(e)}", "failed")
         if db:
             db.rollback()
+        if progress_callback:
+            progress_callback(0, 1, f"Error: {str(e)}", "failed")
         return False, str(e), {}
 
     finally:
         if cursor:
             cursor.close()
+
+    # Holdings are durable. A refresh interruption must still reach cache
+    # invalidation and review capture with the original import counts.
+    try:
+        if progress_callback:
+            progress_callback(80, 100, "Starting price updates...", "processing")
+        details['failed_prices'] = update_prices_from_csv(
+            account_id, results['added'] + results['updated'], progress_callback
+        )
+    except Exception:
+        logger.exception("Price refresh interrupted after holdings commit")
+        message = "Holdings imported. Price refresh was interrupted; verify prices in Enrich."
+        details['price_stage_failed'] = True
+        warnings.append(message)
+
+    if progress_callback:
+        try:
+            progress_callback(100, 100, message, "completed")
+        except Exception:
+            logger.exception("Could not publish completion for committed import")
+    return True, message, details
 
 
 def _seed_ibkr_prices(company_positions, cursor):
@@ -300,55 +268,6 @@ def _seed_ibkr_prices(company_positions, cursor):
         logger.info(f"Seeded {seeded} market prices from IBKR data")
 
 
-def update_csv_progress_background(job_id: str, current: int, total: int, message: str = "Processing...", status: str = "processing"):
-    """Update CSV upload progress with throttling - max 1 per second per job."""
-
-    # Always update immediately for terminal states
-    if status in ['completed', 'failed', 'cancelled']:
-        _do_progress_update(job_id, current, total, message, status)
-        return
-
-    # Throttle in-progress updates to 1 per second
-    current_time = time.time()
-    with _progress_update_lock:
-        last_update = _last_progress_update.get(job_id, 0)
-
-        # Skip if updated within last 1 second
-        if current_time - last_update < 1.0:
-            logger.debug(f"Throttling progress update for job {job_id} (too soon)")
-            return
-
-        _last_progress_update[job_id] = current_time
-
-    _do_progress_update(job_id, current, total, message, status)
-
-
-def _do_progress_update(job_id: str, current: int, total: int, message: str, status: str):
-    """Perform actual database progress update."""
-    percentage = int((current / total) * 100) if total > 0 else 0
-
-    try:
-        from datetime import datetime
-
-        # Use thread-local connection (reused)
-        db = get_thread_db()
-
-        rows_affected = db.execute(
-            "UPDATE background_jobs SET progress = ?, result = ?, updated_at = ? WHERE id = ?",
-            (percentage, message, datetime.now(), job_id)
-        ).rowcount
-
-        db.commit()
-
-        logger.info(f"CSV Progress: {percentage}% - {message} (Status: {status})")
-
-        if rows_affected == 0:
-            logger.warning(f"No rows updated for job_id {job_id}!")
-
-    except Exception as e:
-        logger.warning(f"Failed to update progress for job {job_id}: {e}", exc_info=True)
-
-
 def process_csv_data_background(account_id: int, file_content: str, job_id: str, mode: str = 'replace'):
     """
     Process CSV data in background thread using database-based progress tracking.
@@ -363,35 +282,35 @@ def process_csv_data_background(account_id: int, file_content: str, job_id: str,
     Returns:
         Tuple[bool, str, dict]: (success, message, details)
     """
-    logger.debug(f" process_csv_data_background starting - account_id: {account_id}, job_id: {job_id}")
-    logger.debug(f" File content length: {len(file_content)} characters")
+    db = get_db()
+    next_check = 0.0
 
-    # Create a progress function that updates the database
-    def background_progress_wrapper(current, total, message="Processing...", status="processing"):
-        logger.debug(f" Background wrapper called with current={current}, total={total}, message='{message}', status='{status}'")
+    def progress(current, total, message, status):
+        nonlocal next_check
+        # The worker owns terminal receipts. Throttle cancellation reads and
+        # progress together; this closure dies with the job.
+        now = time.monotonic()
+        if status != "processing" or now < next_check:
+            return
+        next_check = now + 1
+        row = db.execute(
+            "SELECT status FROM background_jobs WHERE id = ? AND account_id = ?",
+            (job_id, account_id),
+        ).fetchone()
+        if row and row["status"] == "cancelled":
+            raise _ImportCancelled()
+        # SQLite allows only one writer. Never contend with or commit the
+        # holdings transaction just to publish intermediate progress.
+        if db.in_transaction:
+            return
+        try:
+            with db:
+                db.execute(
+                    """UPDATE background_jobs SET progress = ?, result = ?, updated_at = CURRENT_TIMESTAMP
+                       WHERE id = ? AND account_id = ? AND status = 'processing'""",
+                    (current * 100 // total, message, job_id, account_id),
+                )
+        except Exception:
+            logger.warning("Could not update CSV progress for %s", job_id, exc_info=True)
 
-        # First update the progress - this ensures users see progress even if job gets cancelled
-        update_csv_progress_background(job_id, current, total, message, status)
-
-        # THEN check if job was cancelled (after progress is recorded)
-        from app.utils.batch_processing import get_job_status
-        job_status = get_job_status(job_id)
-        if job_status.get('status') == 'cancelled':
-            logger.debug(f" Job {job_id} was cancelled, stopping processing")
-            raise KeyboardInterrupt("Upload cancelled by user")
-
-    try:
-        return process_csv_data(account_id, file_content, background_progress_wrapper, mode=mode)
-
-    except KeyboardInterrupt as e:
-        logger.info(f"CSV processing cancelled for job {job_id}: {str(e)}")
-        # For cancelled jobs, update the final status to show it was cancelled
-        update_csv_progress_background(job_id, 0, 1, f"Cancelled: {str(e)}", "cancelled")
-        return False, f"Processing cancelled: {str(e)}", {}
-    except Exception as e:
-        logger.error(f"Error processing CSV in background: {str(e)}", exc_info=True)
-        update_csv_progress_background(job_id, 0, 1, f"Error: {str(e)}", "failed")
-        return False, str(e), {}
-    finally:
-        # Clean up thread-local database connection
-        close_thread_db()
+    return process_csv_data(account_id, file_content, progress, mode=mode)

@@ -125,7 +125,7 @@ class TestProcessCompanies:
         assert positions["Apple"]["identifier"] == "US0378331005"
 
 
-def run_apply(db, account, share_calcs, positions, to_remove=frozenset(), source="parqet", force=False):
+def run_apply(db, account, share_calcs, positions, to_remove=frozenset(), source="parqet"):
     from app.db_manager import query_db
     from app.utils.csv_processing.transaction_manager import apply_share_changes
 
@@ -144,7 +144,6 @@ def run_apply(db, account, share_calcs, positions, to_remove=frozenset(), source
         companies_to_remove=set(to_remove),
         cursor=db.cursor(),
         source=source,
-        force_remove_all=force,
     )
     db.commit()
     return result
@@ -299,19 +298,48 @@ class TestBrokerScopedDeletion:
         assert result["removed"] == []
         assert result["manual_protected_count"] == 1
 
-    def test_force_remove_all_bypasses_protection(self, db, account):
+    @pytest.mark.parametrize("mode", ["add", "replace", "replace_all", "bad", ""])
+    def test_supported_modes_preserve_ownership(self, db, account, mode, monkeypatch):
+        from app.utils.portfolio_processing import process_csv_data
+
         self._seed_three_sources(db, account)
-        result = run_apply(
-            db,
-            account,
-            {},
-            {},
-            to_remove={"ParqetCo", "IbkrCo", "ManualCo"},
-            source="parqet",
-            force=True,
+        monkeypatch.setattr("app.utils.portfolio_processing.backup_database", lambda **kw: "backup")
+        monkeypatch.setattr("app.utils.csv_processing.update_prices_from_csv", lambda *args: [])
+        success, message, _ = process_csv_data(
+            account["id"],
+            "date;price;shares;type;holdingname;identifier\n01.07.2026;10;1;buy;New;NEW\n",
+            mode=mode,
         )
-        assert set(result["removed"]) == {"ParqetCo", "IbkrCo", "ManualCo"}
-        assert db.execute("SELECT COUNT(*) c FROM companies").fetchone()["c"] == 0
+        assert success == (mode in ("add", "replace")), message
+        expected = {"ManualCo", "IbkrCo"}
+        if mode != "replace":
+            expected.add("ParqetCo")
+        if success:
+            expected.add("New")
+        assert {r["name"] for r in db.execute("SELECT name FROM companies")} == expected
+
+
+@pytest.mark.parametrize("mode", [None, "add", "replace", "replace_all", "bad", ""])
+def test_upload_mode_before_dispatch(app, db, account, mode, monkeypatch):
+    from io import BytesIO
+    from app.routes import simple_upload
+
+    app.secret_key = "test"
+    app.post("/portfolio/upload")(simple_upload.upload_csv_simple)
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["account_id"] = account["id"]
+    started = []
+    monkeypatch.setattr(simple_upload, "start_csv_processing_job",
+                        lambda *args, **kw: started.append(kw["mode"]) or "job")
+    csv = b"date;price;shares;type;holdingname;identifier\n01.07.2026;10;1;buy;New;NEW\n"
+    data = {"csv_file": (BytesIO(csv), "in.csv")}
+    if mode is not None:
+        data["mode"] = mode
+    response = client.post("/portfolio/upload", data=data)
+    valid = mode in (None, "add", "replace")
+    assert response.status_code == (200 if valid else 400)
+    assert started == ([mode or "replace"] if valid else [])
 
 
 class TestMarketPriceCleanup:

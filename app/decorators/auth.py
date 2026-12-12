@@ -7,7 +7,7 @@ Centralizes account validation logic. All routes are now API-only
 
 from functools import wraps
 from flask import session, jsonify, g, request
-from app.db_manager import query_db
+from app.repositories.account_repository import AccountRepository
 import logging
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,9 @@ def require_auth(f):
     """
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        if 'account_id' not in session:
+        account_id = session.get('account_id')
+        if account_id is None or not AccountRepository.exists(account_id):
+            session.clear()
             logger.info(
                 f"Unauthenticated access to {f.__name__} at {request.path}"
             )
@@ -37,7 +39,7 @@ def require_auth(f):
                 'error': 'Authentication required. Please select an account.'
             }), 401
 
-        g.account_id = session['account_id']
+        g.account_id = account_id
 
         logger.debug(
             f"Authenticated request to {f.__name__} "

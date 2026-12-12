@@ -25,6 +25,7 @@ export interface PortfolioPosition {
   positionSlot?: number;
   positionsRemaining?: number;
   gap?: number;
+  remainingGap?: number;
   action?: number;
   valueAfter?: number;
   excludedReason?: string;
@@ -65,6 +66,15 @@ export interface PortfolioData {
   total_value: number;
   /** Present when the request carried ?mode= — server-computed plan. */
   rebalanced?: RebalancedPortfolio[];
+  summary?: RebalanceSummary;
+}
+
+export interface RebalanceSummary {
+  totalCurrentValue: number;
+  totalBuys: number;
+  totalSells: number;
+  totalValueAfter: number;
+  unallocated: number;
 }
 
 export type RebalanceMode = "existing-only" | "new-only" | "new-with-sells";
@@ -72,6 +82,7 @@ export type RebalanceMode = "existing-only" | "new-only" | "new-with-sells";
 export interface RebalancedPortfolio extends Portfolio {
   targetValue: number;
   discrepancy: number;
+  remainingGap: number;
   action: number;
   /** Position-level plan, computed server-side by rebalance_service. */
   detailed?: DetailedRebalancing;
@@ -94,6 +105,7 @@ export interface DetailedSector {
 }
 
 export interface DetailedRebalancing {
+  unassignedTarget: number;
   sectors: DetailedSector[];
   shouldShowMissingPositions: boolean;
   portfolioTargetValue: number;

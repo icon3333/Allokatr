@@ -106,7 +106,7 @@ export function PortfolioFooter({ portfolioOptions, onManagePortfolio }: Portfol
 
         <Select value={action || "__none__"} onValueChange={(v) => { if (v) setAction(v === "__none__" ? "" : v); }}>
           <SelectTrigger className="h-7 w-28 text-xs">
-            <SelectValue placeholder="Action..." />
+            <SelectValue>{action ? action[0].toUpperCase() + action.slice(1) : "Action…"}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="__none__">Action...</SelectItem>
@@ -131,7 +131,7 @@ export function PortfolioFooter({ portfolioOptions, onManagePortfolio }: Portfol
           <>
             <Select value={oldName || "__none__"} onValueChange={(v) => { if (v) setOldName(v === "__none__" ? "" : v); }}>
               <SelectTrigger className="h-7 w-32 text-xs">
-                <SelectValue placeholder="Select..." />
+                <SelectValue>{oldName || "Select…"}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="__none__">Select...</SelectItem>
@@ -153,7 +153,7 @@ export function PortfolioFooter({ portfolioOptions, onManagePortfolio }: Portfol
         {action === "delete" && (
           <Select value={deleteName || "__none__"} onValueChange={(v) => { if (v) setDeleteName(v === "__none__" ? "" : v); }}>
             <SelectTrigger className="h-7 w-32 text-xs">
-              <SelectValue placeholder="Select..." />
+              <SelectValue>{deleteName || "Select…"}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="__none__">Select...</SelectItem>
