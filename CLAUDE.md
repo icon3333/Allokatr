@@ -69,6 +69,7 @@ Use `PlanLink` for navigation away from Plan. It flushes pending `builder` and `
 Modules of plain functions, not classes. Import the module (`from app.services import allocation_service`) — the package `__init__` re-exports nothing.
 
 - `allocation_service`: allocation targets, Stock/ETF/Crypto type constraints, recursive cap redistribution. Golden-fixture regression suite in `tests/test_allocation_parity.py`.
+  Plan uses the same unsaved per-position defaults as the engine (Stock 2%, ETF 5%, Crypto 5%). Saved caps take precedence. Overview reports configured concentration limits separately from position counts and the largest portfolio weight gap (valued holdings excluding cash, complete targets only).
 - `rebalance_service.calculate_plan`: shared Plan/Review calculation in integer cents (existing-only, new-only, new-with-sells). Summaries use executable trades. Review excludes missing frozen prices before final funding checks. Revalidate decisions at completion; keep completed payloads immutable.
 - `account_snapshot`: account archive 2.0, complete legacy 1.0 input. Parse before reserving SQLite's writer; check jobs, remap references, back up and replace under `BEGIN IMMEDIATE`. Never transfer identity or shared market prices.
 - `builder_service`: investment targets, budget planning, progress tracking

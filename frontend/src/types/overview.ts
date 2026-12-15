@@ -62,6 +62,8 @@ export interface RebalancerSector {
 
 export interface RebalancerPortfolio {
   name: string;
+  currentValue?: number;
+  targetWeight?: number;
   sectors: RebalancerSector[];
   /**
    * Per-portfolio target position counts. Present in the raw

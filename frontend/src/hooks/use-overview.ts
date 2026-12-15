@@ -8,6 +8,7 @@ import {
   getHealthStatus,
   hydrateAllocationRules,
   extractPositionDeviations,
+  largestAllocationGap,
 } from "@/lib/overview-calc";
 import type {
   PortfolioMetrics,
@@ -35,9 +36,7 @@ export function useOverview() {
     stateQuery.isLoading ||
     rebalQuery.isLoading;
 
-  // Only the portfolio list fetch surfaces as a page error (matching the
-  // previous behavior where the other fetches had empty fallbacks).
-  const error = portfoliosQuery.error;
+  const error = portfoliosQuery.error || itemsQuery.error || stateQuery.error;
 
   const portfolioItems = useMemo(() => itemsQuery.data ?? [], [itemsQuery.data]);
   const portfolios = useMemo(() => portfoliosQuery.data ?? [], [portfoliosQuery.data]);
@@ -64,9 +63,13 @@ export function useOverview() {
   );
 
   const healthStatus = useMemo(
-    () => getHealthStatus(violations, rules),
-    [violations, rules]
+    () => getHealthStatus(violations, rules, metrics?.missing_prices),
+    [violations, rules, metrics?.missing_prices]
   );
+
+  const allocationGap = metrics?.missing_prices === 0 && !rebalQuery.error
+    ? largestAllocationGap(rebalancerData)
+    : null;
 
   const offTargetPortfolios = useMemo(
     () => extractPositionDeviations(rebalancerData),
@@ -94,6 +97,7 @@ export function useOverview() {
     error,
     violations,
     healthStatus,
+    allocationGap,
     offTargetPortfolios,
     positionViolations,
     sectorViolations,
