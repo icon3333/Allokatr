@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   calculateViolations,
   extractPositionDeviations,
+  largestAllocationGap,
   getHealthStatus,
   hydrateAllocationRules,
 } from "@/lib/overview-calc";
@@ -124,7 +125,7 @@ describe("calculateViolations", () => {
 describe("getHealthStatus", () => {
   it("recognizes none, some, and all of the five persisted rules", () => {
     expect(getHealthStatus([], rules())).toMatchObject({ title: "No Rules Configured" });
-    expect(getHealthStatus([], rules({ maxPerETF: 10 }))).toMatchObject({ title: "Low Risk" });
+    expect(getHealthStatus([], rules({ maxPerETF: 10 }))).toMatchObject({ title: "Within concentration limits" });
     expect(
       getHealthStatus(
         [],
@@ -136,7 +137,38 @@ describe("getHealthStatus", () => {
           maxPerCountry: 30,
         }),
       ),
-    ).toMatchObject({ title: "Low Risk" });
+    ).toMatchObject({ title: "Within concentration limits" });
+  });
+
+  it("reports breaches rather than inferring investment risk from their count", () => {
+    const limits = rules({ maxPerETF: 50 });
+    const breaches = calculateViolations([holding("World", 100, { investment_type: "ETF" })], limits);
+    expect(getHealthStatus(breaches, limits).title).toBe("Concentration limit exceeded");
+  });
+
+  it("does not give an all-clear with missing prices", () => {
+    expect(getHealthStatus([], rules({ maxPerETF: 50 }), 1).title).toBe("Valuations incomplete");
+  });
+});
+
+describe("largestAllocationGap", () => {
+  const portfolios = [
+    { name: "Bonds", currentValue: 10000, targetWeight: 25, sectors: [] },
+    { name: "Gold", currentValue: 5000, targetWeight: 15, sectors: [] },
+    { name: "World", currentValue: 35000, targetWeight: 60, sectors: [] },
+  ];
+
+  it("finds drift even when position counts match and no limit is exceeded", () => {
+    expect(largestAllocationGap({ portfolios })).toEqual({ name: "World", current: 70, target: 60 });
+    expect(largestAllocationGap({ portfolios: portfolios.map(p => ({
+      ...p, targetWeight: p.name === "World" ? 80 : p.name === "Bonds" ? 15 : 5,
+    })) })).toEqual({ name: "World", current: 70, target: 80 });
+  });
+
+  it("does not imply a deviation from partial targets, empty or balanced holdings", () => {
+    expect(largestAllocationGap({ portfolios: portfolios.slice(1) })).toBeNull();
+    expect(largestAllocationGap({ portfolios: portfolios.map(p => ({ ...p, currentValue: 0 })) })).toBeNull();
+    expect(largestAllocationGap({ portfolios: portfolios.map(p => ({ ...p, currentValue: p.targetWeight })) })).toBeNull();
   });
 });
 

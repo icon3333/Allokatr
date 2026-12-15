@@ -8,7 +8,7 @@ import type { ReviewListResponse } from "@/types/monthly-review";
 import { SensitiveValue } from "@/components/domain/anonymous-mode";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import { eur, int, pct } from "@/lib/format";
+import { eur, int, pct, shares } from "@/lib/format";
 import type { Violation } from "@/types/overview";
 
 function StatusMark({ status }: { status: string }) {
@@ -59,16 +59,18 @@ function ViolationPanel({
   title,
   violations,
   hasRule,
+  incomplete,
 }: {
   title: string;
   violations: Violation[];
   hasRule: boolean;
+  incomplete: boolean;
 }) {
   const state = !hasRule
     ? "UNSET"
     : violations.length > 0
       ? "BREACH"
-      : "CLEAR";
+      : incomplete ? "INCOMPLETE" : "CLEAR";
   const stateClass =
     state === "CLEAR"
       ? "text-green"
@@ -93,7 +95,7 @@ function ViolationPanel({
           </div>
         ) : violations.length === 0 ? (
           <div className="px-4 py-5 text-sm text-muted-foreground">
-            No concentration exceptions.
+            {incomplete ? "Check missing valuations." : "No concentration exceptions."}
           </div>
         ) : (
           violations.slice(0, 5).map((violation) => {
@@ -127,6 +129,7 @@ export default function OverviewPage() {
     isLoading,
     error,
     healthStatus,
+    allocationGap,
     offTargetPortfolios,
     positionViolations,
     sectorViolations,
@@ -206,6 +209,17 @@ export default function OverviewPage() {
             muted={`${int(metrics?.missing_prices ?? 0)} missing ${metrics?.missing_prices === 1 ? "price" : "prices"}`}
           />
         </div>
+        {allocationGap && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border p-4 text-sm">
+            <p className="break-words">
+              <strong>Largest allocation gap:</strong> {allocationGap.name} is{" "}
+              {shares(Math.abs(allocationGap.current - allocationGap.target))} percentage points{" "}
+              {allocationGap.current > allocationGap.target ? "above" : "below"} target
+              {" "}({pct(allocationGap.current)} of holdings vs {pct(allocationGap.target)}).
+            </p>
+            <Link className="underline" href="/plan">Review allocation</Link>
+          </div>
+        )}
         <div className="flex flex-wrap gap-4 border-t border-border p-4 text-sm">
           {metrics?.total_items === 0 && <span>Start with a broker file or a single position.</span>}
           {!!metrics?.missing_prices && <Link className="underline" href="/enrich?filter=unvalued">Check missing valuations</Link>}
@@ -222,7 +236,7 @@ export default function OverviewPage() {
           <div className="flex items-center justify-between gap-4 border-b border-red/40 px-5 py-4">
             <div>
               <h2 className="font-mono text-sm font-semibold uppercase text-red">
-                OFF-TARGET PORTFOLIOS
+                POSITION COUNT GAPS
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 {int(offTargetPortfolios.length)} portfolio allocation plan
@@ -287,7 +301,8 @@ export default function OverviewPage() {
         </div>
         <div className="grid gap-px bg-border md:grid-cols-3">
           <ViolationPanel
-            title="Position"
+              title="Position"
+              incomplete={!!metrics?.missing_prices}
             violations={positionViolations}
             hasRule={!![
               rules?.maxPerStock,
@@ -296,12 +311,14 @@ export default function OverviewPage() {
             ].some((limit) => limit != null && limit > 0)}
           />
           <ViolationPanel
-            title="Sector"
+              title="Sector"
+              incomplete={!!metrics?.missing_prices}
             violations={sectorViolations}
             hasRule={!!rules?.maxPerCategory && rules.maxPerCategory > 0}
           />
           <ViolationPanel
-            title="Country"
+              title="Country"
+              incomplete={!!metrics?.missing_prices}
             violations={countryViolations}
             hasRule={!!rules?.maxPerCountry && rules.maxPerCountry > 0}
           />

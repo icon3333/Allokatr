@@ -117,7 +117,8 @@ export function calculateViolations(
 
 export function getHealthStatus(
   violations: Violation[],
-  rules: AllocationRules | null
+  rules: AllocationRules | null,
+  missingPrices = 0,
 ): HealthStatus {
   if (
     !rules ||
@@ -129,23 +130,47 @@ export function getHealthStatus(
       rules.maxPerCountry,
     ].some((limit) => limit != null && limit > 0)
   ) {
-    return { icon: "wrench", title: "No Rules Configured", subtitle: "Set allocation rules to monitor portfolio risk" };
+    return { icon: "wrench", title: "No Rules Configured", subtitle: "Set concentration limits in Plan" };
+  }
+  if (missingPrices > 0) {
+    return { icon: "warning", title: "Valuations incomplete", subtitle: "Only valued holdings are included" };
   }
   if (violations.length === 0) {
-    return { icon: "check", title: "Low Risk", subtitle: "All allocation rules are being followed" };
-  }
-  if (violations.length <= 3) {
-    return {
-      icon: "warning",
-      title: "Medium Risk",
-      subtitle: `${violations.length} rule${violations.length > 1 ? "s" : ""} violated`,
-    };
+    return { icon: "check", title: "Within concentration limits", subtitle: "No configured concentration limit exceeded" };
   }
   return {
-    icon: "alert",
-    title: "High Risk",
-    subtitle: `${violations.length} rules violated`,
+    icon: "warning",
+    title: "Concentration limit exceeded",
+    subtitle: "Review holdings above their configured limits",
   };
+}
+
+export function largestAllocationGap(data: RebalancerData | null) {
+  const portfolios = data?.portfolios ?? [];
+  let total = 0;
+  let targets = 0;
+  for (const { currentValue, targetWeight } of portfolios) {
+    if (currentValue == null || targetWeight == null ||
+        !Number.isFinite(currentValue) || !Number.isFinite(targetWeight) ||
+        targetWeight < 0 || targetWeight > 100) return null;
+    total += currentValue;
+    targets += targetWeight;
+  }
+  // Compare saved percentages against invested holdings only, not cash or a future contribution.
+  if (total <= 0 || Math.round(targets * 100) !== 10000) return null;
+
+  let largest = null;
+  let maxGap = 0;
+  for (const { name, currentValue = 0, targetWeight = 0 } of portfolios) {
+    const current = Math.round(currentValue / total * 10000) / 100;
+    const target = Math.round(targetWeight * 100) / 100;
+    const gap = Math.abs(current - target);
+    if (gap > maxGap) {
+      largest = { name, current, target };
+      maxGap = gap;
+    }
+  }
+  return largest;
 }
 
 export function hydrateAllocationRules(value: unknown): AllocationRules | null {

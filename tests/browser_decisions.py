@@ -76,6 +76,11 @@ def check(page, folder, *, baseline=False):
     seed(folder)
     page.set_default_timeout(6000)
     page.goto(BASE + "/plan", wait_until="networkidle")
+    if not baseline:
+        page.get_by_text("Budget and concentration rules").click()
+        for kind, cap in [("Stock", "2"), ("ETF", "5"), ("Crypto", "5")]:
+            expect(page.get_by_label(f"Max % per {kind}")).to_have_value(cap)
+        page.get_by_text("Budget and concentration rules").click()
     nav = page.get_by_role("navigation")
     allocation = page.get_by_label("Allocation percent for core")
     allocation.fill("75")
