@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -54,37 +54,38 @@ export function PerformanceChart({
   const chartTheme = useChartTheme();
   const [period, setPeriod] = useState<ChartPeriod>("5y");
   const [chartMode, setChartMode] = useState<ChartMode>("aggregate");
-  const [isLoading, setIsLoading] = useState(false);
-  const [displaySeries, setDisplaySeries] = useState<
-    { name: string; data: { x: number; y: number }[] }[]
-  >([]);
-  const [noData, setNoData] = useState<string | null>(null);
-
   const cacheRef = useRef<Map<string, HistoricalPricesResponse>>(new Map());
-  const abortRef = useRef<AbortController | null>(null);
 
   // Clear cache on portfolio change
   useEffect(() => {
     cacheRef.current.clear();
   }, [portfolioId]);
 
-  const loadChart = useCallback(
-    async (sel: ChartSelection, p: ChartPeriod, mode: ChartMode) => {
-      if (abortRef.current) abortRef.current.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
+  const request = useMemo(
+    () => ({ companies, selection, period, chartMode, portfolioId }),
+    [companies, selection, period, chartMode, portfolioId]
+  );
+  const [result, setResult] = useState<{
+    request: typeof request;
+    series: ReturnType<typeof buildChartSeries> | null;
+  } | null>(null);
 
-      setNoData(null);
+  useEffect(() => {
+    const { selection: sel, companies, period, chartMode, portfolioId } = request;
+    if (!sel) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const loadChart = async () => {
 
       // Resolve since_purchase
-      let effectivePeriod = p;
+      let effectivePeriod = period;
       let startDate: string | null = null;
       let sincePurchaseInfo = getSincePurchaseDateInfo(
         companies,
         sel.identifiers
       );
 
-      if (p === "since_purchase") {
+      if (period === "since_purchase") {
         if (sincePurchaseInfo) {
           const daysSince =
             (Date.now() - new Date(sincePurchaseInfo.earliestDate).getTime()) /
@@ -104,30 +105,10 @@ export function PerformanceChart({
         ? "sd:" + startDate
         : effectivePeriod;
       const cacheKey =
-        sel.identifiers.slice().sort().join(",") + "|" + cacheKeyPart;
+        portfolioId + "|" + sel.identifiers.slice().sort().join(",") + "|" + cacheKeyPart;
 
-      if (cacheRef.current.has(cacheKey)) {
-        const data = cacheRef.current.get(cacheKey)!;
-        const series = buildChartSeries(
-          data.series,
-          sel.identifiers,
-          sel.names,
-          sel.values,
-          mode,
-          sincePurchaseInfo
-        );
-        if (series.length === 0) {
-          setNoData(`No historical data available for ${sel.groupName}`);
-          setDisplaySeries([]);
-        } else {
-          setDisplaySeries(series);
-        }
-        return;
-      }
-
-      setIsLoading(true);
-
-      try {
+      let data = cacheRef.current.get(cacheKey);
+      if (!data) {
         const params = new URLSearchParams({
           identifiers: sel.identifiers.join(","),
         });
@@ -137,49 +118,33 @@ export function PerformanceChart({
           params.set("period", effectivePeriod);
         }
 
-        const data = await apiFetch<HistoricalPricesResponse>(
+        data = await apiFetch<HistoricalPricesResponse>(
           `/historical_prices?${params}`,
-          { signal: controller.signal }
+          { signal }
         );
-
+        signal.throwIfAborted();
         cacheRef.current.set(cacheKey, data);
-
-        const series = buildChartSeries(
-          data.series,
-          sel.identifiers,
-          sel.names,
-          sel.values,
-          mode,
-          sincePurchaseInfo
-        );
-
-        if (series.length === 0) {
-          setNoData(`No historical data available for ${sel.groupName}`);
-          setDisplaySeries([]);
-        } else {
-          setDisplaySeries(series);
-          setNoData(null);
-        }
-      } catch (err: unknown) {
-        if ((err as Error).name === "AbortError") return;
-        setNoData("Failed to load historical data");
-        setDisplaySeries([]);
-      } finally {
-        setIsLoading(false);
       }
-    },
-    [companies]
-  );
+      return buildChartSeries(
+        data.series, sel.identifiers, sel.names, sel.values, chartMode, sincePurchaseInfo
+      );
+    };
+    loadChart().then(
+      (series) => {
+        if (!signal.aborted) setResult({ request, series });
+      },
+      () => {
+        if (!signal.aborted) setResult({ request, series: null });
+      }
+    );
+    return () => controller.abort();
+  }, [request]);
 
-  // Reload chart when selection, period, or mode changes
-  useEffect(() => {
-    if (!selection) {
-      setDisplaySeries([]);
-      setNoData(null);
-      return;
-    }
-    loadChart(selection, period, chartMode);
-  }, [selection, period, chartMode, loadChart]);
+  const isLoading = selection && result?.request !== request;
+  const displaySeries = result?.series ?? [];
+  const noData = result?.series === null
+    ? "Failed to load historical data"
+    : displaySeries.length === 0 && `No historical data available for ${selection?.groupName}`;
 
   // Build chart options
   const sincePurchaseInfo =

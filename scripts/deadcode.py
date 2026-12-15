@@ -154,7 +154,7 @@ def check_orphan_files() -> None:
 # --------------------------------------------------------------------------
 # The boundary check: Flask routes the frontend never calls
 # --------------------------------------------------------------------------
-BUILD_ONLY = {"tailwindcss", "typescript", "eslint", "eslint-config-next", "postcss",
+BUILD_ONLY = {"tailwindcss", "typescript", "typescript-native", "eslint", "eslint-config-next", "postcss",
               "@tailwindcss/postcss", "shadcn", "vitest", "tw-animate-css", "apexcharts"}
 
 

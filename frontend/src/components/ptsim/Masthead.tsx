@@ -3,7 +3,7 @@
 import { PlanLink } from "@/components/shell/plan-link";
 import { flushPlanChanges } from "@/hooks/use-page-persistence";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
 import { useAnonymousMode } from "@/components/domain/anonymous-mode";
@@ -105,6 +105,8 @@ function useNowEvery30s(): number {
   return now;
 }
 
+const subscribeToHydration = () => () => {};
+
 export function Masthead() {
   const { isAnonymous, toggle: toggleAnonymous } = useAnonymousMode();
   const { resolvedTheme, setTheme } = useTheme();
@@ -114,8 +116,7 @@ export function Masthead() {
 
   // Render-time-stable timestamp for SSR/hydration: only render the time on
   // the client to avoid mismatches.
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
+  const mounted = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const valuation = classifyStaleness(
     parseServerTimestampMs(metricsQuery.data?.last_update ?? null),
     now,

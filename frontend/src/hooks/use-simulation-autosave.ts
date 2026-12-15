@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
 import type {
@@ -30,8 +30,10 @@ export function useSimulationAutosave({
   const statusTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const errorCountRef = useRef(0);
 
-  currentSimulationIdRef.current = currentSimulationId;
-  payloadRef.current = payload;
+  useLayoutEffect(() => {
+    currentSimulationIdRef.current = currentSimulationId;
+    payloadRef.current = payload;
+  }, [currentSimulationId, payload]);
 
   const saveNow = useCallback(async () => {
     const simId = currentSimulationIdRef.current;

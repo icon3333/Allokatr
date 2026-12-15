@@ -3,6 +3,7 @@
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useCallback,
   useRef,
@@ -84,9 +85,11 @@ export function useSimulator() {
   const modeRef = useRef(mode);
   const totalAmountRef = useRef(totalAmount);
   const portfolioDataRef = useRef(portfolioData);
-  modeRef.current = mode;
-  totalAmountRef.current = totalAmount;
-  portfolioDataRef.current = portfolioData;
+  useLayoutEffect(() => {
+    modeRef.current = mode;
+    totalAmountRef.current = totalAmount;
+    portfolioDataRef.current = portfolioData;
+  }, [mode, totalAmount, portfolioData]);
 
   const {
     autoSaveStatus,

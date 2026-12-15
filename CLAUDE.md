@@ -28,7 +28,7 @@ venv/bin/python -m tests.browser_decisions      # Same ports, separate run: save
 venv/bin/python -m pip install --upgrade "pip>=26.1.2"
 venv/bin/python -m pip install -r requirements-dev.txt
 venv/bin/python -m pytest tests/ -q            # Backend only (in-memory SQLite)
-cd frontend && npm run typecheck               # tsc --noEmit — catches renames vitest can't
+cd frontend && npm run typecheck               # Native TypeScript 7; Next and ESLint use the TypeScript 6 API
 cd frontend && npm test                        # Frontend only — vitest on src/lib/*-calc pure modules
 cd frontend && npm run lint                    # ESLint for Next.js
 
@@ -43,7 +43,9 @@ Run `scripts/smoke.py` after touching `db_manager.py`, `main.py`, or `schema.sql
 
 **Renaming or removing a symbol**: `rg` for call sites, then `./test.sh`. `tsc --noEmit` reads the whole type graph, so it catches frontend breakage vitest misses — vitest transpiles without type-checking, so a changed interface passes every test and fails the build. On the Python side, imports are often function-local (`from app.utils.batch_processing import …` inside a function body), so grep for the bare symbol name, not just the import line — and note that patching such a symbol on the *importing* module in a test is a silent no-op.
 
-`dev.sh` is a thin wrapper that execs `start.py` (the real dev launcher: bootstraps venv + deps, then runs Flask + Next.js). `start.py` auto-prefers Homebrew's `node@22` because Next 16 / Turbopack panics on Node 25. If you see Turbopack crashes, install `node@22` or point `NODE_BIN` in `start.py`.
+`dev.sh` is a thin wrapper that execs `start.py` (the real dev launcher: bootstraps venv + deps, then runs Flask + Next.js). `start.py` auto-prefers Homebrew's `node@22` because Next 16 / Turbopack panics on Node 25. Use Node 22.13+ on the 22.x line for ESLint 10, Vitest 5 and ApexCharts 8.
+
+`frontend/package.json` scopes ESLint 10 peer overrides to the Next preset's import, React and JSX accessibility plugins. Next 16.5 wraps the import and React rules for compatibility. Remove the overrides once those plugins declare ESLint 10 support. Keep the TypeScript 6 API dependency until the Next lint preset supports TypeScript 7.
 
 ## Architecture
 
