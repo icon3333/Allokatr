@@ -174,17 +174,17 @@ class TestGetPortfolioPositions:
         pos = portfolio_map[1]["sectors"]["Tech"]["positions"][0]
         assert pos["targetAllocation"] == 7.5
 
-    def test_type_default_weight_applied_when_no_explicit_weight(self):
+    @pytest.mark.parametrize("rules", [None, {}, {"maxPerStock": 2.0, "maxPerETF": 5.0}])
+    def test_type_default_weight_applied_when_no_explicit_weight(self, rules):
         rows = [
             make_row(1, "P", "A", 10.0, 10, investment_type="Stock"),
             make_row(1, "P", "B", 10.0, 10, investment_type="ETF"),
+            make_row(1, "P", "C", 10.0, 10, investment_type="Crypto"),
         ]
-        portfolio_map, _ = get_portfolio_positions(
-            rows, [], rules={"maxPerStock": 2.0, "maxPerETF": 5.0}
-        )
+        portfolio_map, _ = get_portfolio_positions(rows, [], rules=rules)
         positions = portfolio_map[1]["sectors"]["Tech"]["positions"]
         weights = {p["name"]: p["targetAllocation"] for p in positions}
-        assert weights == {"A": 2.0, "B": 5.0}
+        assert weights == {"A": 2.0, "B": 5.0, "C": 5.0}
 
     def test_null_investment_type_defaults_to_zero_weight(self):
         rows = [make_row(1, "P", "A", 10.0, 10, investment_type=None)]

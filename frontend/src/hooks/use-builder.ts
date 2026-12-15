@@ -40,8 +40,9 @@ const DEFAULT_BUDGET: BudgetData = {
 };
 
 const DEFAULT_RULES: AllocationRules = {
-  maxPerStock: 5,
-  maxPerETF: 10,
+  // Match the calculation used before the first builder save.
+  maxPerStock: 2,
+  maxPerETF: 5,
   maxPerCrypto: 5,
   maxPerCategory: 25,
   maxPerCountry: 10,
