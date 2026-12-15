@@ -33,7 +33,7 @@ Use **Account → Export Data** to transfer one account. Import replaces the sel
 
 ## Quick start
 
-Requires Python 3.11+ and Node.js 22.
+Requires Python 3.11+ and Node.js 22.13 or newer in the 22.x series.
 
 ```bash
 git clone https://github.com/icon3333/Allokatr.git
@@ -92,4 +92,4 @@ If an import misreads your holdings or a rebalance looks wrong, [open an issue](
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE). Charts use [ApexCharts](https://apexcharts.com/license/) under its separate license for free, open-source projects.

@@ -47,7 +47,8 @@ export function useAccount() {
       body: JSON.stringify({ confirmation: "DELETE" }),
     });
     toast.success("Account deleted");
-    window.location.href = "/";
+    // Discard all in-memory portfolio data when the account is deleted.
+    window.location.replace(new URL("/", window.location.origin));
   }, []);
 
   const importData = useCallback(async (file: File) => {
